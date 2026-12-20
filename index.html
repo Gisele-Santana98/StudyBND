@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Study Bank | Banco do Nordeste</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="app">
+  <div id="navBackdrop" class="nav-backdrop" hidden></div>
+
+  <aside id="sidebar" class="sidebar" aria-label="Menu principal">
+    <div class="logo">
+      STUDY <span>BANK</span>
+      <small>PREPARAÇÃO BNB</small>
+    </div>
+
+    <nav>
+      <button class="nav active" type="button" data-page="dashboard">▦ Visão geral</button>
+      <button class="nav" type="button" data-page="plano">☷ Plano de estudos</button>
+      <button class="nav" type="button" data-page="cronograma">▤ Cronograma</button>
+      <button class="nav" type="button" data-page="questoes">◎ Questões</button>
+      <button class="nav" type="button" data-page="simulados">◫ Simulados</button>
+      <button class="nav" type="button" data-page="erros">✎ Caderno de erros</button>
+      <button class="nav" type="button" data-page="config">⚙ Configurações</button>
+    </nav>
+
+    <div class="profile-box">
+      <label for="profileSelect">PERFIL ATIVO</label>
+      <select id="profileSelect"></select>
+      <small id="profileBadge">Tema roxo ativo • Dados isolados</small>
+    </div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="menuToggle" class="menu-toggle" type="button" aria-label="Abrir menu" aria-controls="sidebar" aria-expanded="false">
+          ☰
+        </button>
+        <div>
+          <span class="eyebrow">CONCURSO BANCO DO NORDESTE</span>
+          <h1 id="pageTitle">Visão geral</h1>
+          <p id="pageDescription">Acompanhe sua preparação para Analista Bancário 1.</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="btn-outline" type="button" id="exportBtn">Exportar backup</button>
+        <button class="btn-primary" type="button" id="importBtn">Importar arquivo</button>
+        <input type="file" id="fileInput" accept=".json,.csv" hidden>
+      </div>
+    </header>
+
+    <!-- DASHBOARD -->
+    <section id="dashboard" class="page active">
+      <div class="metrics">
+        <div class="metric-card">
+          <span>Atividades concluídas</span>
+          <strong id="completedCount">0</strong>
+          <div class="progress"><div id="completedBar"></div></div>
+          <small id="completedPercent">0% do plano</small>
+        </div>
+
+        <div class="metric-card">
+          <span>Questões resolvidas</span>
+          <strong id="questionsCount">0</strong>
+          <small id="questionsPeriod">Semana: 0 • Mês: 0</small>
+        </div>
+
+        <div class="metric-card">
+          <span>Taxa de acertos</span>
+          <strong id="accuracy">0%</strong>
+          <small>Desempenho geral</small>
+        </div>
+
+        <div class="metric-card">
+          <span>Assuntos cadastrados</span>
+          <strong id="topicsCount">0</strong>
+          <small>Conteúdo programático</small>
+        </div>
+      </div>
+
+      <div class="dashboard-grid">
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Evolução de desempenho</h2>
+            <span class="tag" id="evolutionTag">Registros + Simulados</span>
+          </div>
+          <div id="evolutionChart" class="chart-box"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Comparativo dos perfis</h2>
+            <span class="tag">Isolamento ativo</span>
+          </div>
+          <div id="profilesComparison"></div>
+        </div>
+      </div>
+
+      <div class="dashboard-grid">
+        <div class="panel">
+          <div class="panel-heading">
+            <h2>Próximas atividades</h2>
+            <span class="tag" id="currentWeekTag">Semana 1</span>
+          </div>
+          <div id="dashboardTasks"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Desempenho por disciplina</h2>
+          <div id="disciplinePerformance"></div>
+        </div>
+      </div>
+
+      <div class="notice">
+        Conteúdo inicial baseado no edital nº 1/2024 do Banco do Nordeste.
+        Confira o próximo edital antes de atualizar seu planejamento.
+      </div>
+    </section>
+
+    <!-- PLANO -->
+    <section id="plano" class="page">
+      <div class="panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Conteúdo programático</h2>
+            <p>Consulte o que estudar e a quantidade mínima de questões.</p>
+          </div>
+          <select id="subjectFilter" aria-label="Filtrar por disciplina">
+            <option value="">Todas as disciplinas</option>
+          </select>
+        </div>
+        <div id="planContent"></div>
+      </div>
+    </section>
+
+    <!-- CRONOGRAMA -->
+    <section id="cronograma" class="page">
+      <div class="panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Cronograma semanal</h2>
+            <p>Distribuição balanceada de segunda-feira a sábado (meta mínima obrigatória).</p>
+          </div>
+          <select id="weekSelect" aria-label="Selecionar semana">
+            <option value="1">Semana 1</option>
+            <option value="2">Semana 2</option>
+            <option value="3">Semana 3</option>
+            <option value="4">Semana 4</option>
+            <option value="5">Semana 5</option>
+            <option value="6">Semana 6</option>
+            <option value="7">Semana 7</option>
+            <option value="8">Semana 8</option>
+            <option value="9">Semana 9</option>
+            <option value="10">Semana 10</option>
+            <option value="11">Semana 11</option>
+            <option value="12">Semana 12</option>
+          </select>
+        </div>
+        <div id="weeklySchedule"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Central de revisões</h2>
+            <p>Assuntos que precisam ser revisados hoje ou estão atrasados.</p>
+          </div>
+          <span class="tag" id="reviewCount">0 revisões pendentes</span>
+        </div>
+        <div id="reviewSchedule"></div>
+      </div>
+    </section>
+
+    <!-- QUESTÕES -->
+    <section id="questoes" class="page">
+      <div class="panel">
+        <h2>Registrar questões</h2>
+
+        <div class="form-grid">
+          <label>Disciplina
+            <select id="questionSubject"></select>
+          </label>
+
+          <label>Quantidade resolvida
+            <input type="number" id="questionTotal" min="1" value="15">
+          </label>
+
+          <label>Quantidade de acertos
+            <input type="number" id="questionCorrect" min="0" value="10">
+          </label>
+        </div>
+
+        <button class="btn-primary" type="button" id="saveQuestions">Salvar registro</button>
+      </div>
+
+      <div class="panel">
+        <h2>Histórico de questões</h2>
+        <div id="questionHistory"></div>
+      </div>
+    </section>
+
+    <!-- SIMULADOS -->
+    <section id="simulados" class="page">
+      <div class="panel">
+        <h2>Registrar simulado</h2>
+
+        <div class="form-grid">
+          <label>Nome do simulado
+            <input id="simName" placeholder="Ex.: Simulado BNB 01">
+          </label>
+
+          <label>Total de questões
+            <input type="number" id="simTotal" min="1">
+          </label>
+
+          <label>Acertos
+            <input type="number" id="simCorrect" min="0">
+          </label>
+        </div>
+
+        <button class="btn-primary" type="button" id="saveSimulation">Salvar simulado</button>
+      </div>
+
+      <div class="panel">
+        <h2>Histórico de simulados</h2>
+        <div id="simulationHistory"></div>
+      </div>
+    </section>
+
+    <!-- CADERNO DE ERROS -->
+    <section id="erros" class="page">
+      <div class="panel">
+        <h2>Registrar erro</h2>
+
+        <div class="form-grid">
+          <label>Disciplina
+            <select id="errorSubject"></select>
+          </label>
+
+          <label>Assunto
+            <input id="errorTopic" placeholder="Assunto da questão">
+          </label>
+
+          <label>Motivo do erro
+            <select id="errorReason">
+              <option>Não sabia o conteúdo</option>
+              <option>Interpretação</option>
+              <option>Desatenção</option>
+              <option>Erro de cálculo</option>
+              <option>Confusão entre conceitos</option>
+            </select>
+          </label>
+        </div>
+
+        <label>O que aprendi com esse erro?
+          <textarea id="errorNote"></textarea>
+        </label>
+
+        <button class="btn-primary" type="button" id="saveError">Adicionar ao caderno</button>
+      </div>
+
+      <div class="panel">
+        <div class="panel-heading">
+          <h2>Meus erros registrados</h2>
+          <div class="filter-row">
+            <select id="errorFilterSubject" aria-label="Filtrar erros por disciplina">
+              <option value="">Todas as disciplinas</option>
+            </select>
+            <select id="errorFilterStatus" aria-label="Filtrar erros por status">
+              <option value="all">Todos</option>
+              <option value="pending">Pendentes de revisão</option>
+              <option value="revised">Revisados</option>
+            </select>
+          </div>
+        </div>
+        <div id="errorHistory"></div>
+      </div>
+    </section>
+
+    <!-- CONFIGURAÇÕES -->
+    <section id="config" class="page">
+      <div class="panel">
+        <h2>Perfis de estudo</h2>
+
+        <div class="form-grid">
+          <label>Nome do perfil 1
+            <input id="profileName1">
+          </label>
+
+          <label>Nome do perfil 2
+            <input id="profileName2">
+          </label>
+
+          <label>Meta padrão de questões
+            <input id="defaultGoal" type="number" min="1">
+          </label>
+        </div>
+
+        <button class="btn-primary" type="button" id="saveSettings">Salvar configurações</button>
+      </div>
+
+      <div class="panel">
+        <h2>Atualização do edital</h2>
+        <p>
+          Importe um arquivo CSV com os novos assuntos para atualizar
+          o conteúdo programático (persistido no navegador).
+        </p>
+
+        <p class="format">
+          Colunas: disciplina, assunto, o_que_estudar, meta_questoes
+        </p>
+
+        <button class="btn-outline" type="button" id="downloadTemplate">
+          Baixar modelo CSV
+        </button>
+      </div>
+
+      <div class="panel">
+        <h2>Gerenciamento de dados</h2>
+        <p>Os dados ficam armazenados neste navegador.</p>
+        <button class="btn-danger" type="button" id="clearProfile">
+          Apagar dados do perfil ativo
+        </button>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
