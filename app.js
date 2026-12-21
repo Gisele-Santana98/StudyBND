@@ -586,29 +586,54 @@ function obterFaseSemana(semana) {
   return 3;
 }
 
-function assuntoDoDia(semana, indiceDia) {
-  if (indiceDia >= 5) return null; // Sábado = simulado; Domingo = revisão
-  const total = dados.assuntos.length;
-  if (!total) return null;
-  const indice = ((semana - 1) * 5 + indiceDia) % total;
-  return dados.assuntos[indice];
+function normalizarDisciplinaBloco(materia) {
+  const m = String(materia || "").toLowerCase();
+  if (m.includes("portugu")) return "Língua Portuguesa";
+  if (m.includes("matem") || m.includes("racioc")) return "Matemática e Raciocínio Lógico";
+  if (m.includes("banc") || m.includes("simulado") || m.includes("revis")) return "Conhecimentos Bancários";
+  return null;
+}
+
+function assuntoParaBloco(semana, indiceDia, slot, materia, usadosNoDia) {
+  const disciplinaAlvo = normalizarDisciplinaBloco(materia);
+  if (!disciplinaAlvo) return null;
+
+  const pool = dados.assuntos.filter(a => a.disciplina === disciplinaAlvo);
+  const lista = pool.length ? pool : dados.assuntos;
+  if (!lista.length) return null;
+
+  const baseIdx = ((semana - 1) * 7 + indiceDia * 2 + slot) % lista.length;
+  let escolhido = lista[baseIdx];
+
+  if (usadosNoDia.has(escolhido.id) && lista.length > 1) {
+    const alternativa = lista.find(a => !usadosNoDia.has(a.id));
+    if (alternativa) escolhido = alternativa;
+  }
+
+  usadosNoDia.add(escolhido.id);
+  return escolhido;
 }
 
 function obterCronograma(semana) {
   const faseNum = obterFaseSemana(semana);
   const fase = ROTINA_BNB_FASES[faseNum];
 
-  return fase.dias.map((bloco, indiceDia) => ({
-    dia: dias[indiceDia],
-    indiceDia,
-    faseNum,
-    faseTitulo: fase.titulo,
-    bloco1: { horario: "19h00–20h15", materia: bloco.b1[0], foco: bloco.b1[1] },
-    bloco2: { horario: "20h30–21h45", materia: bloco.b2[0], foco: bloco.b2[1] },
-    assunto: assuntoDoDia(semana, indiceDia)
-  }));
-}
+  return fase.dias.map((bloco, indiceDia) => {
+    const usadosNoDia = new Set();
+    const assuntoBloco1 = assuntoParaBloco(semana, indiceDia, 0, bloco.b1[0], usadosNoDia);
+    const assuntoBloco2 = assuntoParaBloco(semana, indiceDia, 1, bloco.b2[0], usadosNoDia);
 
+    return {
+      dia: dias[indiceDia],
+      indiceDia,
+      faseNum,
+      faseTitulo: fase.titulo,
+      bloco1: { horario: "19h00–20h15", materia: bloco.b1[0], foco: bloco.b1[1], assunto: assuntoBloco1 },
+      bloco2: { horario: "20h30–21h45", materia: bloco.b2[0], foco: bloco.b2[1], assunto: assuntoBloco2 },
+      assunto: assuntoBloco1
+    };
+  });
+}
 
 function chaveConclusao(semana, dia, assunto) {
   return `${semana}-${dia}-${assunto.id}`;
@@ -665,57 +690,61 @@ function renderizarCronograma() {
   $("phaseBadge").textContent = `Fase ${faseNum} • Semana ${semana}`;
   $("phaseSubtitle").textContent = cronograma[0].faseTitulo;
 
-  $("weeklySchedule").innerHTML = cronograma.map(item => {
-    const a = item.assunto;
-    const chave = a ? chaveConclusao(semana, item.indiceDia, a) : null;
-    const registro = chave ? p.conclusoes[chave] : null;
-
-    const blocoMetaHtml = a
-      ? `
-        <div class="task">
-          <strong>Assunto do dia: ${escapar(a.nome)}</strong>
-          <p>${escapar(a.disciplina)} • Meta mínima: ${a.meta} questões</p>
-          <div class="form-grid">
-            <label>Questões realizadas
-              <input type="number" min="0" id="total-${chave}" value="${registro ? registro.total : 0}">
-            </label>
-            <label>Acertos
-              <input type="number" min="0" id="acertos-${chave}" value="${registro ? registro.acertos : 0}">
-            </label>
-          </div>
-          <span class="status ${registro ? "done" : ""}">${registro ? "Concluído" : "Pendente"}</span>
-          <div class="task-actions">
-            <button class="btn-primary" type="button" data-action="save-task" data-chave="${chave}" data-assunto-id="${a.id}">
-              ${registro ? "Atualizar registro" : "Concluir atividade"}
-            </button>
-          </div>
-        </div>
-      `
-      : `
+  const renderCardAssunto = (item, slot, blocoObj) => {
+    const a = blocoObj.assunto;
+    if (!a) {
+      return `
         <div class="task">
           <strong>${item.indiceDia === 5 ? "Simulado & Correção" : "Revisão & Caderno de Erros"}</strong>
-          <p>${item.indiceDia === 5 ? "Registre o resultado na aba Simulados." : "Revise as pendências na Central de revisões abaixo e no Caderno de erros."}</p>
+          <p>${item.indiceDia === 5 ? "Registre o resultado na aba Simulados." : "Revise as pendências na Central de revisões e no Caderno de erros."}</p>
         </div>
       `;
+    }
+
+    const chave = `${chaveConclusao(semana, item.indiceDia, a)}-b${slot}`;
+    const registro = p.conclusoes[chave] || (slot === 1 ? p.conclusoes[chaveConclusao(semana, item.indiceDia, a)] : null);
 
     return `
-      <div class="day-title">${escapar(item.dia)}</div>
-      <div class="routine-grid">
-        <div class="routine-block">
-          <span class="routine-block-time">Bloco 1 • ${item.bloco1.horario}</span>
-          <strong>${escapar(item.bloco1.materia)}</strong>
-          <p>${escapar(item.bloco1.foco)}</p>
+      <div class="task">
+        <strong>Bloco ${slot} • ${escapar(a.nome)}</strong>
+        <p>${escapar(a.disciplina)} • Meta mínima: ${a.meta} questões</p>
+        <div class="form-grid">
+          <label>Questões realizadas
+            <input type="number" min="0" id="total-${chave}" value="${registro ? registro.total : 0}">
+          </label>
+          <label>Acertos
+            <input type="number" min="0" id="acertos-${chave}" value="${registro ? registro.acertos : 0}">
+          </label>
         </div>
-        <div class="routine-block">
-          <span class="routine-block-time">Bloco 2 • ${item.bloco2.horario}</span>
-          <strong>${escapar(item.bloco2.materia)}</strong>
-          <p>${escapar(item.bloco2.foco)}</p>
+        <span class="status ${registro ? "done" : ""}">${registro ? "Concluído" : "Pendente"}</span>
+        <div class="task-actions">
+          <button class="btn-primary" type="button" data-action="save-task" data-chave="${chave}" data-assunto-id="${a.id}">
+            ${registro ? "Atualizar registro" : "Concluir atividade"}
+          </button>
         </div>
       </div>
-      ${blocoMetaHtml}
     `;
-  }).join("");
+  };
+
+  $("weeklySchedule").innerHTML = cronograma.map(item => `
+    <div class="day-title">${escapar(item.dia)}</div>
+    <div class="routine-grid">
+      <div class="routine-block">
+        <span class="routine-block-time">Bloco 1 • ${item.bloco1.horario}</span>
+        <strong>${escapar(item.bloco1.materia)}</strong>
+        <p>${escapar(item.bloco1.foco)}</p>
+        ${renderCardAssunto(item, 1, item.bloco1)}
+      </div>
+      <div class="routine-block">
+        <span class="routine-block-time">Bloco 2 • ${item.bloco2.horario}</span>
+        <strong>${escapar(item.bloco2.materia)}</strong>
+        <p>${escapar(item.bloco2.foco)}</p>
+        ${renderCardAssunto(item, 2, item.bloco2)}
+      </div>
+    </div>
+  `).join("");
 }
+
 
 $("weeklySchedule").addEventListener("click", e => {
   const btn = e.target.closest('[data-action="save-task"]');
