@@ -12,7 +12,8 @@ const dias = [
   "Quarta-feira",
   "Quinta-feira",
   "Sexta-feira",
-  "Sábado"
+  "Sábado",
+  "Domingo"
 ];
 
 const assuntosIniciais = [
@@ -540,30 +541,74 @@ function renderizarPlano() {
 // CRONOGRAMA BALANCEADO (SEG A SÁB)
 // ============================================
 
-function obterCronograma(semana) {
-  const porDisciplina = {};
-  dados.assuntos.forEach(a => {
-    if (!porDisciplina[a.disciplina]) porDisciplina[a.disciplina] = [];
-    porDisciplina[a.disciplina].push(a);
-  });
-
-  const disciplinas = Object.keys(porDisciplina);
-  const offset = (semana - 1) * 3;
-  const resultado = [];
-
-  for (let dia = 0; dia < 6; dia++) {
-    const tarefas = [];
-    for (let slot = 0; slot < 3; slot++) {
-      const disc = disciplinas[(dia + slot) % disciplinas.length];
-      const lista = porDisciplina[disc];
-      const idx = (offset + dia + slot * 2) % lista.length;
-      tarefas.push(lista[idx]);
-    }
-    resultado.push({ dia: dias[dia], tarefas });
+const ROTINA_BNB_FASES = {
+  1: {
+    titulo: "Fase 1 • Semanas 1–4: Base (Português, Matemática e Fundamentos BNB)",
+    dias: [
+      { b1: ["Língua Portuguesa", "Teoria (interpretação, gramática)"], b2: ["Matemática", "Teoria e base"] },
+      { b1: ["Matemática", "Questões da base"], b2: ["Língua Portuguesa", "Questões"] },
+      { b1: ["Raciocínio Lógico", "Estruturas e lógica"], b2: ["Língua Portuguesa", "Texto e reescrita"] },
+      { b1: ["Matemática", "Revisão e questões"], b2: ["Conhecimentos Bancários", "Introdução ao SFN e BNB"] },
+      { b1: ["Língua Portuguesa", "Questões cronometradas"], b2: ["Conhecimentos Bancários", "Ética e segurança"] },
+      { b1: ["Simulado BNB", "Prova anterior / simulado (3h)"], b2: ["Correção", "Caderno de erros"] },
+      { b1: ["Revisão", "Caderno de erros"], b2: ["Planejamento", "Atualidades do setor e meta da semana"] }
+    ]
+  },
+  2: {
+    titulo: "Fase 2 • Semanas 5–8: Conhecimentos Bancários, FNE e Matemática Financeira",
+    dias: [
+      { b1: ["Conhecimentos Bancários", "Teoria (crédito, garantias, produtos)"], b2: ["Língua Portuguesa", "Questões"] },
+      { b1: ["Matemática Financeira", "Juros, taxas e amortização"], b2: ["Conhecimentos Bancários", "Questões"] },
+      { b1: ["Conhecimentos Bancários", "FNE, PRONAF e crédito rural"], b2: ["Raciocínio Lógico", "Questões"] },
+      { b1: ["Conhecimentos Bancários", "Teoria (PIX, LGPD, governança)"], b2: ["Atualidades", "Mercado financeiro e Nordeste"] },
+      { b1: ["Língua Portuguesa", "Questões cronometradas"], b2: ["Matemática", "Questões"] },
+      { b1: ["Simulado BNB", "Simulado focado no edital (3h)"], b2: ["Correção", "Caderno de erros"] },
+      { b1: ["Revisão", "Caderno de erros"], b2: ["Planejamento", "Atualidades e ajustes"] }
+    ]
+  },
+  3: {
+    titulo: "Fase 3 • Semanas 9–12: Foco BNB, Revisão Ativa e Simulados",
+    dias: [
+      { b1: ["Conhecimentos Bancários", "Legislação e atuação do BNB"], b2: ["Língua Portuguesa", "Questões"] },
+      { b1: ["Conhecimentos Bancários", "FNE, microcrédito e operações"], b2: ["Matemática e Raciocínio", "Questões"] },
+      { b1: ["Conhecimentos Bancários", "Código de Conduta e PRSAC"], b2: ["Conhecimentos Bancários", "Questões"] },
+      { b1: ["Conhecimentos Bancários", "Segurança cibernética e PLD"], b2: ["Atualidades", "Economia regional"] },
+      { b1: ["Revisão", "Ponto mais fraco do painel"], b2: ["Questões", "Disciplina com menor %"] },
+      { b1: ["Simulado BNB", "Simulado completo (3h)"], b2: ["Correção", "Caderno de erros detalhado"] },
+      { b1: ["Revisão", "Caderno de erros"], b2: ["Planejamento", "Reta final e descanso"] }
+    ]
   }
+};
 
-  return resultado;
+function obterFaseSemana(semana) {
+  if (semana <= 4) return 1;
+  if (semana <= 8) return 2;
+  return 3;
 }
+
+function assuntoDoDia(semana, indiceDia) {
+  if (indiceDia >= 5) return null; // Sábado = simulado; Domingo = revisão
+  const total = dados.assuntos.length;
+  if (!total) return null;
+  const indice = ((semana - 1) * 5 + indiceDia) % total;
+  return dados.assuntos[indice];
+}
+
+function obterCronograma(semana) {
+  const faseNum = obterFaseSemana(semana);
+  const fase = ROTINA_BNB_FASES[faseNum];
+
+  return fase.dias.map((bloco, indiceDia) => ({
+    dia: dias[indiceDia],
+    indiceDia,
+    faseNum,
+    faseTitulo: fase.titulo,
+    bloco1: { horario: "19h00–20h15", materia: bloco.b1[0], foco: bloco.b1[1] },
+    bloco2: { horario: "20h30–21h45", materia: bloco.b2[0], foco: bloco.b2[1] },
+    assunto: assuntoDoDia(semana, indiceDia)
+  }));
+}
+
 
 function chaveConclusao(semana, dia, assunto) {
   return `${semana}-${dia}-${assunto.id}`;
@@ -613,22 +658,23 @@ function salvarConclusao(chave, assuntoId) {
 
 function renderizarCronograma() {
   const semana = Number($("weekSelect").value) || 1;
+  const faseNum = obterFaseSemana(semana);
   const cronograma = obterCronograma(semana);
   const p = perfil();
 
-  $("weeklySchedule").innerHTML = cronograma.map((dia, indiceDia) => `
-    <div class="day-title">${escapar(dia.dia)}</div>
-    ${dia.tarefas.map(a => {
-      const chave = chaveConclusao(semana, indiceDia, a);
-      const registro = p.conclusoes[chave];
+  $("phaseBadge").textContent = `Fase ${faseNum} • Semana ${semana}`;
+  $("phaseSubtitle").textContent = cronograma[0].faseTitulo;
 
-      return `
+  $("weeklySchedule").innerHTML = cronograma.map(item => {
+    const a = item.assunto;
+    const chave = a ? chaveConclusao(semana, item.indiceDia, a) : null;
+    const registro = chave ? p.conclusoes[chave] : null;
+
+    const blocoMetaHtml = a
+      ? `
         <div class="task">
-          <strong>${escapar(a.nome)}</strong>
-          <p>${escapar(a.disciplina)}</p>
-          <p>${escapar(a.descricao)}</p>
-          <div class="task-meta">Meta mínima: ${a.meta} questões</div>
-
+          <strong>Assunto do dia: ${escapar(a.nome)}</strong>
+          <p>${escapar(a.disciplina)} • Meta mínima: ${a.meta} questões</p>
           <div class="form-grid">
             <label>Questões realizadas
               <input type="number" min="0" id="total-${chave}" value="${registro ? registro.total : 0}">
@@ -637,20 +683,38 @@ function renderizarCronograma() {
               <input type="number" min="0" id="acertos-${chave}" value="${registro ? registro.acertos : 0}">
             </label>
           </div>
-
-          <span class="status ${registro ? "done" : ""}">
-            ${registro ? "Concluído" : "Pendente"}
-          </span>
-
+          <span class="status ${registro ? "done" : ""}">${registro ? "Concluído" : "Pendente"}</span>
           <div class="task-actions">
             <button class="btn-primary" type="button" data-action="save-task" data-chave="${chave}" data-assunto-id="${a.id}">
               ${registro ? "Atualizar registro" : "Concluir atividade"}
             </button>
           </div>
         </div>
+      `
+      : `
+        <div class="task">
+          <strong>${item.indiceDia === 5 ? "Simulado & Correção" : "Revisão & Caderno de Erros"}</strong>
+          <p>${item.indiceDia === 5 ? "Registre o resultado na aba Simulados." : "Revise as pendências na Central de revisões abaixo e no Caderno de erros."}</p>
+        </div>
       `;
-    }).join("")}
-  `).join("");
+
+    return `
+      <div class="day-title">${escapar(item.dia)}</div>
+      <div class="routine-grid">
+        <div class="routine-block">
+          <span class="routine-block-time">Bloco 1 • ${item.bloco1.horario}</span>
+          <strong>${escapar(item.bloco1.materia)}</strong>
+          <p>${escapar(item.bloco1.foco)}</p>
+        </div>
+        <div class="routine-block">
+          <span class="routine-block-time">Bloco 2 • ${item.bloco2.horario}</span>
+          <strong>${escapar(item.bloco2.materia)}</strong>
+          <p>${escapar(item.bloco2.foco)}</p>
+        </div>
+      </div>
+      ${blocoMetaHtml}
+    `;
+  }).join("");
 }
 
 $("weeklySchedule").addEventListener("click", e => {
@@ -779,21 +843,31 @@ function renderizarDashboard() {
   $("completedBar").style.width = `${progresso}%`;
   $("completedPercent").textContent = `${progresso}% do plano`;
 
-  const semanaAtual = Number($("weekSelect").value) || 1;
+    const semanaAtual = Number($("weekSelect").value) || 1;
   $("currentWeekTag").textContent = `Semana ${semanaAtual}`;
   const cronograma = obterCronograma(semanaAtual);
+  const diaAtual = cronograma[0];
+  const assuntoHoje = diaAtual?.assunto;
 
-  $("dashboardTasks").innerHTML = cronograma[0].tarefas.map(a => {
-    const chave = chaveConclusao(semanaAtual, 0, a);
+  if (assuntoHoje) {
+    const chave = chaveConclusao(semanaAtual, 0, assuntoHoje);
     const concluido = Boolean(p.conclusoes[chave]);
-    return `
+    $("dashboardTasks").innerHTML = `
       <div class="task">
-        <strong>${escapar(a.nome)}</strong>
-        <p>${escapar(a.disciplina)}</p>
+        <strong>${escapar(assuntoHoje.nome)}</strong>
+        <p>${escapar(assuntoHoje.disciplina)}</p>
         <span class="status ${concluido ? "done" : ""}">${concluido ? "Concluído" : "Pendente"}</span>
       </div>
     `;
-  }).join("");
+  } else {
+    $("dashboardTasks").innerHTML = `
+      <div class="task">
+        <strong>${escapar(diaAtual?.dia || "Hoje")}</strong>
+        <p>${diaAtual?.bloco1?.materia || "Revisão"} • ${diaAtual?.bloco2?.materia || "Caderno de erros"}</p>
+      </div>
+    `;
+  }
+
 
   const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))];
   $("disciplinePerformance").innerHTML = disciplinas.map(d => {
