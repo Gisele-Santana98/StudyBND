@@ -138,28 +138,31 @@
       </div>
     </section>
 
-    <!-- CRONOGRAMA -->
+       <!-- CRONOGRAMA -->
     <section id="cronograma" class="page">
       <div class="panel">
         <div class="panel-heading">
           <div>
-            <h2>Cronograma semanal</h2>
-            <p>Distribuição balanceada de segunda-feira a sábado (meta mínima obrigatória).</p>
+            <h2>Rotina semanal — BNB</h2>
+            <p id="phaseSubtitle">Segunda a domingo em 2 blocos (19h00–20h15 e 20h30–21h45) • Foco BNB.</p>
           </div>
-          <select id="weekSelect" aria-label="Selecionar semana">
-            <option value="1">Semana 1</option>
-            <option value="2">Semana 2</option>
-            <option value="3">Semana 3</option>
-            <option value="4">Semana 4</option>
-            <option value="5">Semana 5</option>
-            <option value="6">Semana 6</option>
-            <option value="7">Semana 7</option>
-            <option value="8">Semana 8</option>
-            <option value="9">Semana 9</option>
-            <option value="10">Semana 10</option>
-            <option value="11">Semana 11</option>
-            <option value="12">Semana 12</option>
-          </select>
+          <div class="filter-row">
+            <span class="tag" id="phaseBadge">Fase 1 • Semanas 1–4</span>
+            <select id="weekSelect" aria-label="Selecionar semana">
+              <option value="1">Semana 1</option>
+              <option value="2">Semana 2</option>
+              <option value="3">Semana 3</option>
+              <option value="4">Semana 4</option>
+              <option value="5">Semana 5</option>
+              <option value="6">Semana 6</option>
+              <option value="7">Semana 7</option>
+              <option value="8">Semana 8</option>
+              <option value="9">Semana 9</option>
+              <option value="10">Semana 10</option>
+              <option value="11">Semana 11</option>
+              <option value="12">Semana 12</option>
+            </select>
+          </div>
         </div>
         <div id="weeklySchedule"></div>
       </div>
@@ -175,6 +178,7 @@
         <div id="reviewSchedule"></div>
       </div>
     </section>
+
 
     <!-- QUESTÕES -->
     <section id="questoes" class="page">
