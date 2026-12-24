@@ -17,16 +17,19 @@
       <small>PREPARAÇÃO BNB</small>
     </div>
 
+    <div class="nav-group-label">ESTUDO</div>
     <nav>
-      <button class="nav active" type="button" data-page="dashboard">▦ Visão geral</button>
+      <button class="nav active" type="button" data-page="dashboard">▦ Painel</button>
       <button class="nav" type="button" data-page="cronograma">▤ Cronograma</button>
-      <button class="nav" type="button" data-page="questoes">◎ Questões</button>
+      <button class="nav" type="button" data-page="revisoes">↻ Revisões <span class="nav-badge" id="navReviewBadge" hidden>0</span></button>
+      <button class="nav" type="button" data-page="edital">☰ Edital</button>
+      <button class="nav" type="button" data-page="questoes">◎ Histórico & Questões</button>
     </nav>
 
     <div class="profile-box">
       <label for="profileSelect">PERFIL ATIVO</label>
       <select id="profileSelect"></select>
-      <small id="profileBadge">Tema roxo ativo • Dados isolados</small>
+      <small id="profileBadge">Tema azul ativo • Dados isolados</small>
     </div>
   </aside>
 
@@ -38,8 +41,8 @@
         </button>
         <div>
           <span class="eyebrow">CONCURSO BANCO DO NORDESTE</span>
-          <h1 id="pageTitle">Visão geral</h1>
-          <p id="pageDescription">Acompanhe sua preparação para Analista Bancário 1.</p>
+          <h1 id="pageTitle">Painel</h1>
+          <p id="pageDescription">Visão geral da sua preparação para Analista Bancário 1.</p>
         </div>
       </div>
 
@@ -51,14 +54,26 @@
       </div>
     </header>
 
-    <!-- DASHBOARD -->
+    <!-- 1. PAINEL -->
     <section id="dashboard" class="page active">
       <div class="metrics">
         <div class="metric-card">
-          <span>Atividades concluídas</span>
-          <strong id="completedCount">0</strong>
+          <span>Tempo de estudo</span>
+          <strong id="totalTime">0h00min</strong>
+          <small id="timeWeek">Semana: 0h00min</small>
+        </div>
+
+        <div class="metric-card">
+          <span>Desempenho</span>
+          <strong id="accuracy">0%</strong>
+          <small id="accuracyDetail">0 acertos • 0 erros</small>
+        </div>
+
+        <div class="metric-card">
+          <span>Progresso no edital</span>
+          <strong id="editalPercent">0%</strong>
           <div class="progress"><div id="completedBar"></div></div>
-          <small id="completedPercent">0% do plano</small>
+          <small id="completedPercent">0 de 0 tópicos</small>
         </div>
 
         <div class="metric-card">
@@ -66,17 +81,18 @@
           <strong id="questionsCount">0</strong>
           <small id="questionsPeriod">Semana: 0 • Mês: 0</small>
         </div>
+      </div>
 
-        <div class="metric-card">
-          <span>Taxa de acertos</span>
-          <strong id="accuracy">0%</strong>
-          <small>Desempenho geral</small>
+      <div class="panel streak-panel">
+        <div class="streak-ring" id="todayRing">
+          <span id="todayGoalPercent">0%</span>
+          <small>hoje</small>
         </div>
-
-        <div class="metric-card">
-          <span>Assuntos cadastrados</span>
-          <strong id="topicsCount">0</strong>
-          <small>Conteúdo programático</small>
+        <div class="streak-info">
+          <span class="eyebrow">META DE HOJE</span>
+          <strong id="todayTimeText">0h00min <small>de 2h00min</small></strong>
+          <p id="streakText">Comece hoje para iniciar sua sequência de estudos.</p>
+          <div class="streak-dots" id="streakDots"></div>
         </div>
       </div>
 
@@ -85,47 +101,83 @@
       <div class="dashboard-grid">
         <div class="panel">
           <div class="panel-heading">
-            <h2>Evolução de desempenho</h2>
-            <span class="tag" id="evolutionTag">Registros</span>
+            <h2>Painel por disciplina</h2>
+            <span class="tag" id="evolutionTag">Tempo & Acerto</span>
           </div>
-          <div id="evolutionChart" class="chart-box"></div>
+          <div id="disciplinePerformance"></div>
         </div>
 
-        <div class="panel">
-          <div class="panel-heading">
-            <h2>Comparativo dos perfis</h2>
-            <span class="tag">Isolamento ativo</span>
+        <div class="stack">
+          <div class="panel">
+            <h2>Destaques</h2>
+            <div id="bestWorstBox"></div>
           </div>
-          <div id="profilesComparison"></div>
+
+          <div class="panel">
+            <div class="panel-heading">
+              <h2>Comparativo dos perfis</h2>
+              <span class="tag">Isolado</span>
+            </div>
+            <div id="profilesComparison"></div>
+          </div>
         </div>
       </div>
 
-      <div class="dashboard-grid">
-        <div class="panel">
-          <div class="panel-heading">
-            <h2>Próximas atividades</h2>
-            <span class="tag" id="currentWeekTag">Semana 1</span>
-          </div>
-          <div id="dashboardTasks"></div>
+      <div class="panel">
+        <div class="panel-heading">
+          <h2>Evolução semanal (Tempo & Questões)</h2>
+          <span class="tag" id="currentWeekTag">Últimos 7 dias</span>
         </div>
-
-        <div class="panel">
-          <h2>Desempenho por disciplina</h2>
-          <div id="disciplinePerformance"></div>
-        </div>
+        <div id="evolutionChart" class="chart-box"></div>
       </div>
     </section>
 
-    <!-- CRONOGRAMA -->
+    <!-- 2. CRONOGRAMA & POMODORO -->
     <section id="cronograma" class="page">
+      <div class="panel pomodoro-panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Timer de estudo (Pomodoro)</h2>
+            <p>O tempo concluído é salvo automaticamente na disciplina selecionada.</p>
+          </div>
+          <span class="tag">Modo Estudo Líquido</span>
+        </div>
+
+        <div class="pomodoro-grid">
+          <div>
+            <label>Disciplina em estudo
+              <select id="pomoSubject"></select>
+            </label>
+            <div class="form-grid two-cols">
+              <label>Foco (min)
+                <input type="number" inputmode="numeric" id="pomoMinutes" min="1" max="180" value="25">
+              </label>
+              <label>Descanso (min)
+                <input type="number" inputmode="numeric" id="pomoBreak" min="1" max="60" value="5">
+              </label>
+            </div>
+            <small id="pomoCycles">Ciclos concluídos hoje: 0</small>
+          </div>
+
+          <div class="pomodoro-display">
+            <div id="pomoTimer">25:00</div>
+            <small id="pomoStatus">Pronto para iniciar</small>
+            <div class="task-actions center">
+              <button class="btn-primary" type="button" id="pomoStartBtn">▶ Iniciar</button>
+              <button class="btn-outline" type="button" id="pomoResetBtn">↻ Resetar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="panel">
         <div class="panel-heading">
           <div>
             <h2>Rotina semanal — BNB</h2>
-            <p id="phaseSubtitle">Segunda a domingo em 2 blocos (19h00–20h15 e 20h30–21h45) • Foco BNB.</p>
+            <p id="phaseSubtitle">Segunda a domingo em 2 blocos • Foco BNB.</p>
           </div>
           <div class="filter-row">
-            <span class="tag" id="phaseBadge">Fase 1 • Semanas 1–4</span>
+            <span class="tag" id="phaseBadge">Fase 1 • Semana 1</span>
             <select id="weekSelect" aria-label="Selecionar semana">
               <option value="1">Semana 1</option>
               <option value="2">Semana 2</option>
@@ -146,37 +198,108 @@
       </div>
     </section>
 
-    <!-- QUESTÕES -->
+    <!-- 3. REVISÕES -->
+    <section id="revisoes" class="page">
+      <div class="metrics three-cols">
+        <div class="metric-card accent-warn">
+          <span>Para revisar hoje / atrasadas</span>
+          <strong id="revDueCount">0</strong>
+          <small>Intervalos: 1d, 7d, 14d ou &lt; 70%</small>
+        </div>
+        <div class="metric-card">
+          <span>Em aprendizado</span>
+          <strong id="revLearningCount">0</strong>
+          <small>Estudados recentemente</small>
+        </div>
+        <div class="metric-card accent-ok">
+          <span>Em dia</span>
+          <strong id="revOkCount">0</strong>
+          <small>Acertos ≥ 70% e recentes</small>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-heading">
+          <h2>Fila de revisões</h2>
+          <div class="filter-row">
+            <select id="revFilterSubject" aria-label="Filtrar revisões por disciplina"></select>
+            <select id="revFilterStatus" aria-label="Filtrar revisões por status">
+              <option value="due">Pendentes / Atrasadas</option>
+              <option value="all">Todos os tópicos</option>
+            </select>
+          </div>
+        </div>
+        <div id="reviewList"></div>
+      </div>
+    </section>
+
+    <!-- 4. EDITAL -->
+    <section id="edital" class="page">
+      <div class="panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Progresso no edital</h2>
+            <p id="editalSummary">0 de 0 tópicos concluídos</p>
+          </div>
+          <span class="tag" id="editalBadge">0%</span>
+        </div>
+        <div class="progress"><div id="editalBar"></div></div>
+      </div>
+
+      <div id="editalContainer"></div>
+    </section>
+
+    <!-- 5. HISTÓRICO & QUESTÕES -->
     <section id="questoes" class="page">
       <div class="panel">
-        <h2>Registrar questões</h2>
+        <h2>Registrar sessão de estudo / questões</h2>
 
         <div class="form-grid">
           <label>Disciplina
             <select id="questionSubject"></select>
           </label>
 
-          <label>Quantidade resolvida
-            <input type="number" inputmode="numeric" id="questionTotal" min="1" value="15">
+          <label>Tópico (opcional)
+            <select id="questionTopic"></select>
           </label>
 
-          <label>Quantidade de acertos
-            <input type="number" inputmode="numeric" id="questionCorrect" min="0" value="10">
+          <label>Tempo (minutos)
+            <input type="number" inputmode="numeric" id="questionMinutes" min="0" value="30">
           </label>
         </div>
 
-        <label>Status para o caderno (opcional)
-          <select id="questionTag">
-            <option value="ok">OK / Dominado</option>
-            <option value="revisar">Revisar no caderno</option>
-          </select>
-        </label>
+        <div class="form-grid">
+          <label>Questões resolvidas
+            <input type="number" inputmode="numeric" id="questionTotal" min="0" value="15">
+          </label>
+
+          <label>Acertos
+            <input type="number" inputmode="numeric" id="questionCorrect" min="0" value="10">
+          </label>
+
+          <label>Caderno / Revisão
+            <select id="questionTag">
+              <option value="ok">OK / Dominado</option>
+              <option value="revisar">Revisar no caderno</option>
+            </select>
+          </label>
+        </div>
 
         <button class="btn-primary" type="button" id="saveQuestions">Salvar registro</button>
       </div>
 
       <div class="panel">
-        <h2>Histórico de questões</h2>
+        <div class="panel-heading">
+          <h2>Histórico agrupado por dia</h2>
+          <div class="filter-row">
+            <select id="histFilterSubject" aria-label="Filtrar histórico por disciplina"></select>
+            <select id="histFilterTag" aria-label="Filtrar histórico por status">
+              <option value="all">Todos</option>
+              <option value="revisar">Revisar no caderno</option>
+              <option value="ok">OK</option>
+            </select>
+          </div>
+        </div>
         <div id="questionHistory"></div>
       </div>
     </section>
