@@ -5,6 +5,9 @@
 const $ = id => document.getElementById(id);
 
 const STORAGE_KEY = "studyBankBNB";
+const BACKUP_PREV_KEY = "studyBankBNB_prev";
+const TOTAL_BLOCOS_PLANO = 12 * 5 * 2;
+const META_MINUTOS_DIA = 120;
 
 const dias = [
   "Segunda-feira",
@@ -168,18 +171,48 @@ function criarPerfil() {
   return {
     conclusoes: {},
     questoes: [],
-    simulados: []
+    simulados: [],
+    topicosConcluidos: {},
+    revisoesFeitas: {}
   };
 }
 
 function hojeISO() {
   const d = new Date();
-  const ano = d.getFullYear();
-  const mes = String(d.getMonth() + 1).padStart(2, "0");
-  const dia = String(d.getDate()).padStart(2, "0");
-  return `${ano}-${mes}-${dia}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+function shiftISO(offsetDays) {
+  const d = new Date();
+  const target = new Date(d.getFullYear(), d.getMonth(), d.getDate() + offsetDays);
+  return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, "0")}-${String(target.getDate()).padStart(2, "0")}`;
+}
+
+function diasDesdeISO(iso) {
+  if (!iso) return null;
+  const [y, m, d] = String(iso).split("-").map(Number);
+  if (!y || !m || !d) return null;
+  const now = new Date();
+  const todayUTC = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const itemUTC = Date.UTC(y, m - 1, d);
+  return Math.max(0, Math.floor((todayUTC - itemUTC) / 86400000));
+}
+
+function formatarRelativo(iso) {
+  const diff = diasDesdeISO(iso);
+  if (diff === null) return "nunca";
+  if (diff === 0) return "hoje";
+  if (diff === 1) return "ontem";
+  if (diff < 30) return `há ${diff}d`;
+  return `há ${Math.floor(diff / 30)}m`;
+}
+
+function formatarMinutos(mins) {
+  const m = Math.max(0, Math.round(Number(mins) || 0));
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return `${h}h${String(rest).padStart(2, "0")}min`;
+}
 
 function formatarDataBR(iso) {
   if (!iso) return new Date().toLocaleDateString("pt-BR");
@@ -246,6 +279,7 @@ function sanitizarPerfil(raw) {
       conclusoes[String(k)] = {
         total,
         acertos,
+        minutos: Math.max(0, Math.round(Number(v.minutos) || 0)),
         data: /^\d{4}-\d{2}-\d{2}$/.test(String(v.data || "")) ? v.data : hojeISO()
       };
     }
@@ -253,13 +287,14 @@ function sanitizarPerfil(raw) {
 
   const questoes = Array.isArray(raw.questoes)
     ? raw.questoes.map((q, i) => {
-        const total = Math.max(1, Math.round(Number(q?.total) || 0));
+        const total = Math.max(0, Math.round(Number(q?.total) || 0));
         const acertos = Math.max(0, Math.min(total, Math.round(Number(q?.acertos) || 0)));
         return {
           id: q?.id ? String(q.id) : `q-${Date.now()}-${i}`,
           origemChave: q?.origemChave ? String(q.origemChave) : "",
           disciplina: String(q?.disciplina || "Conhecimentos Bancários"),
           assunto: String(q?.assunto || "Registro geral"),
+          minutos: Math.max(0, Math.round(Number(q?.minutos) || 0)),
           total,
           acertos,
           tag: q?.tag === "revisar" ? "revisar" : "ok",
@@ -269,21 +304,15 @@ function sanitizarPerfil(raw) {
       })
     : [];
 
-  const simulados = Array.isArray(raw.simulados)
-    ? raw.simulados.map(s => {
-        const total = Math.max(1, Math.round(Number(s?.total) || 0));
-        const acertos = Math.max(0, Math.min(total, Math.round(Number(s?.acertos) || 0)));
-        return {
-          nome: String(s?.nome || "Simulado").trim() || "Simulado",
-          total,
-          acertos,
-          dataISO: /^\d{4}-\d{2}-\d{2}$/.test(String(s?.dataISO || "")) ? s.dataISO : hojeISO(),
-          data: String(s?.data || formatarDataBR(hojeISO()))
-        };
-      })
-    : [];
+  const simulados = Array.isArray(raw.simulados) ? raw.simulados : [];
+  const topicosConcluidos = raw.topicosConcluidos && typeof raw.topicosConcluidos === "object"
+    ? { ...raw.topicosConcluidos }
+    : {};
+  const revisoesFeitas = raw.revisoesFeitas && typeof raw.revisoesFeitas === "object"
+    ? { ...raw.revisoesFeitas }
+    : {};
 
-  return { conclusoes, questoes, simulados };
+  return { conclusoes, questoes, simulados, topicosConcluidos, revisoesFeitas };
 }
 
 function carregarEstadoInicial() {
@@ -323,8 +352,6 @@ function perfil(idx = dados.perfilAtivo) {
   return dados.perfis[idx];
 }
 
-const BACKUP_PREV_KEY = "studyBankBNB_prev";
-
 function salvar() {
   dados.atualizadoEm = new Date().toISOString();
   const payload = JSON.stringify(dados);
@@ -340,13 +367,81 @@ function salvar() {
 }
 
 // ============================================
+// ESTATÍSTICAS DE TÓPICOS & REVISÕES
+// ============================================
+
+function obterStatsTopicos(p) {
+  const map = new Map();
+
+  p.questoes.forEach(q => {
+    const key = `${q.disciplina}::${q.assunto}`;
+    const cur = map.get(key) || {
+      disciplina: q.disciplina,
+      assunto: q.assunto,
+      total: 0,
+      acertos: 0,
+      minutos: 0,
+      ultimaData: "",
+      revisar: false
+    };
+    cur.total += Number(q.total) || 0;
+    cur.acertos += Number(q.acertos) || 0;
+    cur.minutos += Number(q.minutos) || 0;
+    if (q.tag === "revisar") cur.revisar = true;
+    if (!cur.ultimaData || (q.dataISO || "") > cur.ultimaData) cur.ultimaData = q.dataISO || "";
+    map.set(key, cur);
+  });
+
+  return dados.assuntos.map(a => {
+    const key = `${a.disciplina}::${a.nome}`;
+    const st = map.get(key) || {
+      disciplina: a.disciplina,
+      assunto: a.nome,
+      total: 0,
+      acertos: 0,
+      minutos: 0,
+      ultimaData: "",
+      revisar: false
+    };
+    const taxa = calcTaxa(st.acertos, st.total);
+    const concluido = Boolean(p.topicosConcluidos[a.id]);
+    const revFeita = p.revisoesFeitas[a.id] || "";
+    const idade = diasDesdeISO(st.ultimaData);
+
+    let intervaloDias = 14;
+    if (st.total === 0) intervaloDias = 999;
+    else if (st.revisar || taxa < 70) intervaloDias = 1;
+    else if (taxa < 85) intervaloDias = 7;
+
+    const pendenteRevisao = st.total > 0 && (
+      (st.revisar && revFeita !== hojeISO()) ||
+      (idade !== null && idade >= intervaloDias && revFeita !== st.ultimaData)
+    );
+
+    const atrasada = pendenteRevisao && idade !== null && idade > intervaloDias;
+
+    return {
+      ...a,
+      ...st,
+      taxa,
+      concluido,
+      intervaloDias,
+      pendenteRevisao,
+      atrasada
+    };
+  });
+}
+
+// ============================================
 // NAVEGAÇÃO
 // ============================================
 
 const paginas = {
-  dashboard: ["Visão geral", "Acompanhe sua preparação para Analista Bancário 1."],
-  cronograma: ["Cronograma", "Organização semanal de segunda-feira a domingo."],
-  questoes: ["Questões", "Acompanhe seus exercícios por disciplina."]
+  dashboard: ["Painel", "Visão geral da sua preparação para Analista Bancário 1."],
+  cronograma: ["Cronograma", "Timer de estudo e rotina semanal de segunda a domingo."],
+  revisoes: ["Revisões", "Fila automática por intervalo e desempenho."],
+  edital: ["Edital", "Conteúdo programático com acertos, erros e tempo."],
+  questoes: ["Histórico & Questões", "Registre sessões e acompanhe por dia."]
 };
 
 document.querySelectorAll(".nav").forEach(botao => {
@@ -390,75 +485,174 @@ $("menuToggle")?.addEventListener("click", () => {
 });
 
 $("navBackdrop")?.addEventListener("click", () => setMenuAberto(false));
-
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape") setMenuAberto(false);
-});
-
+document.addEventListener("keydown", e => { if (e.key === "Escape") setMenuAberto(false); });
 window.addEventListener("resize", () => {
-  if (!window.matchMedia("(max-width: 650px)").matches) {
-    setMenuAberto(false);
-  }
+  if (!window.matchMedia("(max-width: 650px)").matches) setMenuAberto(false);
 });
 
 // ============================================
-// PERFIS E TEMA
+// PERFIS E SELECTS
 // ============================================
 
 function atualizarPerfis() {
   const select = $("profileSelect");
   if (select) {
-    select.innerHTML = dados.nomes
-      .map((nome, i) => `<option value="${i}">${escapar(nome)}</option>`)
-      .join("");
+    select.innerHTML = dados.nomes.map((nome, i) => `<option value="${i}">${escapar(nome)}</option>`).join("");
     select.value = String(dados.perfilAtivo);
   }
 
   const isPerfil2 = dados.perfilAtivo === 1;
-  const cor = isPerfil2 ? ["#5eead4", "#0d9488"] : ["#a78bfa", "#8b5cf6"];
-
+  const cor = isPerfil2 ? ["#22c55e", "#16a34a"] : ["#3b82f6", "#2563eb"];
   document.documentElement.style.setProperty("--accent", cor[0]);
   document.documentElement.style.setProperty("--accent-dark", cor[1]);
 
-  const badge = $("profileBadge");
-  if (badge) {
-    badge.textContent = isPerfil2
-      ? "Tema verde-água ativo • Dados isolados"
-      : "Tema roxo ativo • Dados isolados";
+  if ($("profileBadge")) {
+    $("profileBadge").textContent = isPerfil2
+      ? "Tema verde ativo • Dados isolados"
+      : "Tema azul ativo • Dados isolados";
   }
 }
 
 $("profileSelect")?.addEventListener("change", e => {
   dados.perfilAtivo = Number(e.target.value) === 1 ? 1 : 0;
   salvar();
-  atualizarPerfis();
   renderizarTudo();
   notificar(`Perfil alterado para ${dados.nomes[dados.perfilAtivo]}.`);
 });
 
-// ============================================
-// FILTROS E LISTAS
-// ============================================
-
-function preencherDisciplinas() {
+function preencherSelects() {
   const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))];
   const opts = disciplinas.map(d => `<option value="${escapar(d)}">${escapar(d)}</option>`).join("");
 
-  const select = $("questionSubject");
-  if (select) {
-    const atual = select.value;
-    select.innerHTML = opts;
-    if (disciplinas.includes(atual)) select.value = atual;
-  }
+  ["questionSubject", "pomoSubject"].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    const atual = el.value;
+    el.innerHTML = opts;
+    if (disciplinas.includes(atual)) el.value = atual;
+  });
+
+  ["revFilterSubject", "histFilterSubject"].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    const atual = el.value;
+    el.innerHTML = `<option value="">Todas as disciplinas</option>` + opts;
+    if (disciplinas.includes(atual)) el.value = atual;
+  });
+
+  preencherTopicos();
 }
 
-$("weekSelect")?.addEventListener("change", () => {
-  renderizarCronograma();
-  renderizarDashboard();
+function preencherTopicos() {
+  const el = $("questionTopic");
+  if (!el) return;
+  const disc = $("questionSubject")?.value;
+  const topicos = dados.assuntos.filter(a => a.disciplina === disc);
+  const atual = el.value;
+  el.innerHTML = `<option value="Registro geral">Geral da disciplina</option>` +
+    topicos.map(t => `<option value="${escapar(t.nome)}">${escapar(t.nome)}</option>`).join("");
+  if ([...el.options].some(o => o.value === atual)) el.value = atual;
+}
+
+$("questionSubject")?.addEventListener("change", preencherTopicos);
+$("weekSelect")?.addEventListener("change", () => { renderizarCronograma(); renderizarDashboard(); });
+$("revFilterSubject")?.addEventListener("change", renderizarRevisoes);
+$("revFilterStatus")?.addEventListener("change", renderizarRevisoes);
+$("histFilterSubject")?.addEventListener("change", renderizarQuestoes);
+$("histFilterTag")?.addEventListener("change", renderizarQuestoes);
+
+// ============================================
+// POMODORO TIMER
+// ============================================
+
+let pomoInterval = null;
+let pomoRestante = 25 * 60;
+let pomoModo = "foco"; // foco | descanso
+let pomoCyclesHoje = 0;
+
+function formatarSegundos(seg) {
+  const m = Math.floor(seg / 60);
+  const s = seg % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function renderizarPomodoro() {
+  if ($("pomoTimer")) $("pomoTimer").textContent = formatarSegundos(pomoRestante);
+  if ($("pomoStatus")) {
+    $("pomoStatus").textContent = pomoInterval
+      ? (pomoModo === "foco" ? "Foco em andamento..." : "Intervalo de descanso...")
+      : (pomoModo === "foco" ? "Pronto para iniciar" : "Descanso pronto");
+  }
+  if ($("pomoCycles")) $("pomoCycles").textContent = `Ciclos concluídos hoje: ${pomoCyclesHoje}`;
+}
+
+function concluirCicloPomodoro() {
+  clearInterval(pomoInterval);
+  pomoInterval = null;
+
+  if (pomoModo === "foco") {
+    const mins = Math.max(1, Number($("pomoMinutes")?.value) || 25);
+    const disc = $("pomoSubject")?.value || "Conhecimentos Bancários";
+    const dataISO = hojeISO();
+
+    perfil().questoes.push({
+      id: `pomo-${Date.now()}`,
+      origemChave: "",
+      disciplina: disc,
+      assunto: "Sessão Pomodoro",
+      minutos: mins,
+      total: 0,
+      acertos: 0,
+      tag: "ok",
+      dataISO,
+      data: formatarDataBR(dataISO)
+    });
+
+    pomoCyclesHoje++;
+    salvar();
+    renderizarDashboard();
+    renderizarEdital();
+    renderizarQuestoes();
+    notificar(`+${mins}min registrados em ${disc}!`);
+
+    pomoModo = "descanso";
+    pomoRestante = (Math.max(1, Number($("pomoBreak")?.value) || 5)) * 60;
+  } else {
+    pomoModo = "foco";
+    pomoRestante = (Math.max(1, Number($("pomoMinutes")?.value) || 25)) * 60;
+    notificar("Descanso encerrado. Pronto para o próximo bloco!");
+  }
+  renderizarPomodoro();
+}
+
+$("pomoStartBtn")?.addEventListener("click", () => {
+  if (pomoInterval) {
+    clearInterval(pomoInterval);
+    pomoInterval = null;
+    renderizarPomodoro();
+    return;
+  }
+  pomoInterval = setInterval(() => {
+    pomoRestante--;
+    if (pomoRestante <= 0) {
+      concluirCicloPomodoro();
+    } else {
+      renderizarPomodoro();
+    }
+  }, 1000);
+  renderizarPomodoro();
+});
+
+$("pomoResetBtn")?.addEventListener("click", () => {
+  clearInterval(pomoInterval);
+  pomoInterval = null;
+  pomoModo = "foco";
+  pomoRestante = (Math.max(1, Number($("pomoMinutes")?.value) || 25)) * 60;
+  renderizarPomodoro();
 });
 
 // ============================================
-// CRONOGRAMA BALANCEADO (SEG A DOM)
+// CRONOGRAMA
 // ============================================
 
 const ROTINA_BNB_FASES = {
@@ -470,7 +664,7 @@ const ROTINA_BNB_FASES = {
       { b1: ["Raciocínio Lógico", "Estruturas e lógica"], b2: ["Língua Portuguesa", "Texto e reescrita"] },
       { b1: ["Matemática", "Revisão e questões"], b2: ["Conhecimentos Bancários", "Introdução ao SFN e BNB"] },
       { b1: ["Língua Portuguesa", "Questões cronometradas"], b2: ["Conhecimentos Bancários", "Ética e segurança"] },
-      { b1: ["Simulado BNB", "Prova anterior / simulado (3h)"], b2: ["Correção", "Revisão dos erros"] },
+      { b1: ["Simulado BNB", "Prova anterior / simulado"], b2: ["Correção", "Revisão dos erros"] },
       { b1: ["Revisão", "Pontos fracos da semana"], b2: ["Planejamento", "Atualidades e meta"] }
     ]
   },
@@ -482,7 +676,7 @@ const ROTINA_BNB_FASES = {
       { b1: ["Conhecimentos Bancários", "FNE, PRONAF e crédito rural"], b2: ["Raciocínio Lógico", "Questões"] },
       { b1: ["Conhecimentos Bancários", "Teoria (PIX, LGPD, governança)"], b2: ["Atualidades", "Mercado financeiro e Nordeste"] },
       { b1: ["Língua Portuguesa", "Questões cronometradas"], b2: ["Matemática", "Questões"] },
-      { b1: ["Simulado BNB", "Simulado focado no edital (3h)"], b2: ["Correção", "Revisão dos erros"] },
+      { b1: ["Simulado BNB", "Simulado focado no edital"], b2: ["Correção", "Revisão dos erros"] },
       { b1: ["Revisão", "Pontos fracos da semana"], b2: ["Planejamento", "Atualidades e ajustes"] }
     ]
   },
@@ -494,17 +688,13 @@ const ROTINA_BNB_FASES = {
       { b1: ["Conhecimentos Bancários", "Código de Conduta e PRSAC"], b2: ["Conhecimentos Bancários", "Questões"] },
       { b1: ["Conhecimentos Bancários", "Segurança cibernética e PLD"], b2: ["Atualidades", "Economia regional"] },
       { b1: ["Revisão", "Ponto mais fraco do painel"], b2: ["Questões", "Disciplina com menor %"] },
-      { b1: ["Simulado BNB", "Simulado completo (3h)"], b2: ["Correção", "Revisão detalhada"] },
+      { b1: ["Simulado BNB", "Simulado completo"], b2: ["Correção", "Revisão detalhada"] },
       { b1: ["Revisão", "Pontos fracos"], b2: ["Planejamento", "Reta final e descanso"] }
     ]
   }
 };
 
-function obterFaseSemana(semana) {
-  if (semana <= 4) return 1;
-  if (semana <= 8) return 2;
-  return 3;
-}
+function obterFaseSemana(s) { return s <= 4 ? 1 : s <= 8 ? 2 : 3; }
 
 function normalizarDisciplinaBloco(materia) {
   const m = String(materia || "").toLowerCase();
@@ -514,43 +704,36 @@ function normalizarDisciplinaBloco(materia) {
   return null;
 }
 
-function assuntoParaBloco(semana, indiceDia, slot, materia, usadosNoDia) {
-  const disciplinaAlvo = normalizarDisciplinaBloco(materia);
-  if (!disciplinaAlvo) return null;
-
-  const pool = dados.assuntos.filter(a => a.disciplina === disciplinaAlvo);
+function assuntoParaBloco(semana, indiceDia, slot, materia, usados) {
+  const disc = normalizarDisciplinaBloco(materia);
+  if (!disc) return null;
+  const pool = dados.assuntos.filter(a => a.disciplina === disc);
   const lista = pool.length ? pool : dados.assuntos;
-  if (!lista.length) return null;
-
   const baseIdx = ((semana - 1) * 7 + indiceDia * 2 + slot) % lista.length;
   let escolhido = lista[baseIdx];
-
-  if (usadosNoDia.has(escolhido.id) && lista.length > 1) {
-    const alternativa = lista.find(a => !usadosNoDia.has(a.id));
-    if (alternativa) escolhido = alternativa;
+  if (usados.has(escolhido.id) && lista.length > 1) {
+    const alt = lista.find(a => !usados.has(a.id));
+    if (alt) escolhido = alt;
   }
-
-  usadosNoDia.add(escolhido.id);
+  usados.add(escolhido.id);
   return escolhido;
 }
 
 function obterCronograma(semana) {
   const faseNum = obterFaseSemana(semana);
   const fase = ROTINA_BNB_FASES[faseNum];
-
   return fase.dias.map((bloco, indiceDia) => {
-    const usadosNoDia = new Set();
-    const assuntoBloco1 = assuntoParaBloco(semana, indiceDia, 0, bloco.b1[0], usadosNoDia);
-    const assuntoBloco2 = assuntoParaBloco(semana, indiceDia, 1, bloco.b2[0], usadosNoDia);
-
+    const usados = new Set();
+    const b1 = assuntoParaBloco(semana, indiceDia, 0, bloco.b1[0], usados);
+    const b2 = assuntoParaBloco(semana, indiceDia, 1, bloco.b2[0], usados);
     return {
       dia: dias[indiceDia],
       indiceDia,
       faseNum,
       faseTitulo: fase.titulo,
-      bloco1: { horario: "19h00–20h15", materia: bloco.b1[0], foco: bloco.b1[1], assunto: assuntoBloco1 },
-      bloco2: { horario: "20h30–21h45", materia: bloco.b2[0], foco: bloco.b2[1], assunto: assuntoBloco2 },
-      assunto: assuntoBloco1
+      bloco1: { horario: "19h00–20h15", materia: bloco.b1[0], foco: bloco.b1[1], assunto: b1 },
+      bloco2: { horario: "20h30–21h45", materia: bloco.b2[0], foco: bloco.b2[1], assunto: b2 },
+      assunto: b1
     };
   });
 }
@@ -563,16 +746,13 @@ function salvarConclusao(chave, assuntoId) {
   const assunto = dados.assuntos.find(a => a.id === assuntoId);
   if (!assunto) return;
 
-  const totalEl = $(`total-${chave}`);
-  const acertosEl = $(`acertos-${chave}`);
-  const total = Number(totalEl?.value);
-  const acertos = Number(acertosEl?.value);
+  const total = Number($(`total-${chave}`)?.value);
+  const acertos = Number($(`acertos-${chave}`)?.value);
 
   if (!Number.isFinite(total) || total < assunto.meta) {
-    alert(`Meta não atingida. A atividade só é concluída com pelo menos ${assunto.meta} questões.`);
+    alert(`Meta não atingida. Mínimo: ${assunto.meta} questões.`);
     return;
   }
-
   if (!Number.isFinite(acertos) || acertos < 0 || acertos > total) {
     alert("Confira a quantidade de acertos.");
     return;
@@ -582,7 +762,8 @@ function salvarConclusao(chave, assuntoId) {
   const dataISO = hojeISO();
   const jaConcluido = Boolean(p.conclusoes[chave]);
 
-  p.conclusoes[chave] = { total, acertos, data: dataISO };
+  p.conclusoes[chave] = { total, acertos, minutos: 60, data: dataISO };
+  p.topicosConcluidos[assunto.id] = true;
 
   if (!jaConcluido) {
     p.questoes.push({
@@ -590,8 +771,10 @@ function salvarConclusao(chave, assuntoId) {
       origemChave: chave,
       disciplina: assunto.disciplina,
       assunto: assunto.nome,
+      minutos: 60,
       total,
       acertos,
+      tag: calcTaxa(acertos, total) < 70 ? "revisar" : "ok",
       dataISO,
       data: formatarDataBR(dataISO)
     });
@@ -603,8 +786,8 @@ function salvarConclusao(chave, assuntoId) {
 }
 
 function renderizarCronograma() {
-  const container = $("weeklySchedule");
-  if (!container) return;
+  const box = $("weeklySchedule");
+  if (!box) return;
 
   const semana = Number($("weekSelect")?.value) || 1;
   const faseNum = obterFaseSemana(semana);
@@ -614,78 +797,60 @@ function renderizarCronograma() {
   if ($("phaseBadge")) $("phaseBadge").textContent = `Fase ${faseNum} • Semana ${semana}`;
   if ($("phaseSubtitle")) $("phaseSubtitle").textContent = cronograma[0].faseTitulo;
 
-  const renderCardAssunto = (item, slot, blocoObj) => {
-  const a = blocoObj.assunto;
+  const renderCard = (item, slot, blocoObj) => {
+    const a = blocoObj.assunto;
     if (!a) {
-      return `
-        <div class="task">
-          <strong>${item.indiceDia === 5 ? "Simulado & Correção" : "Revisão & Planejamento"}</strong>
-          <p>${item.indiceDia === 5 ? "Faça o simulado e lance os acertos na aba Questões." : "Revise os pontos fracos da semana."}</p>
-        </div>
-      `;
+      return `<div class="task"><strong>${escapar(blocoObj.materia)}</strong><p>${escapar(blocoObj.foco)}</p></div>`;
     }
-
-  const chaveBase = chaveConclusao(semana, item.indiceDia, a);
-  const chave = `${chaveBase}-b${slot}`;
-  const registro = p.conclusoes[chave] || (slot === 1 ? p.conclusoes[chaveBase] : null);
+    const chaveBase = chaveConclusao(semana, item.indiceDia, a);
+    const chave = `${chaveBase}-b${slot}`;
+    const reg = p.conclusoes[chave] || (slot === 1 ? p.conclusoes[chaveBase] : null);
 
     return `
       <div class="task">
         <strong>Bloco ${slot} • ${escapar(a.nome)}</strong>
-        <p>${escapar(a.disciplina)} • Meta mínima: ${a.meta} questões</p>
+        <p>${escapar(a.disciplina)} • Meta: ${a.meta} questões</p>
         <div class="form-grid">
-          <label>Questões realizadas
-            <input type="number" inputmode="numeric" min="0" id="total-${chave}" value="${registro ? registro.total : 0}">
+          <label>Questões
+            <input type="number" inputmode="numeric" min="0" id="total-${chave}" value="${reg ? reg.total : 0}">
           </label>
           <label>Acertos
-            <input type="number" inputmode="numeric" min="0" id="acertos-${chave}" value="${registro ? registro.acertos : 0}">
+            <input type="number" inputmode="numeric" min="0" id="acertos-${chave}" value="${reg ? reg.acertos : 0}">
           </label>
         </div>
-        <span class="status ${registro ? "done" : ""}">${registro ? "Concluído" : "Pendente"}</span>
+        <span class="status ${reg ? "done" : ""}">${reg ? "Concluído" : "Pendente"}</span>
         <div class="task-actions">
           <button class="btn-primary" type="button" data-action="save-task" data-chave="${chave}" data-assunto-id="${a.id}">
-            ${registro ? "Atualizar registro" : "Concluir atividade"}
+            ${reg ? "Atualizar" : "Concluir"}
           </button>
-          ${registro ? `
-            <button class="btn-outline btn-sm" type="button" data-action="remove-task" data-chave="${chave}" data-chave-base="${chaveBase}">
-              Remover conclusão
-            </button>
-          ` : ""}
+          ${reg ? `<button class="btn-outline btn-sm" type="button" data-action="remove-task" data-chave="${chave}" data-chave-base="${chaveBase}">Remover</button>` : ""}
         </div>
       </div>
     `;
   };
 
-
-  container.innerHTML = cronograma.map(item => {
-    const b1Concluido = Boolean(item.bloco1.assunto && (
-      p.conclusoes[`${chaveConclusao(semana, item.indiceDia, item.bloco1.assunto)}-b1`] ||
-      p.conclusoes[chaveConclusao(semana, item.indiceDia, item.bloco1.assunto)]
-    ));
-    const b2Concluido = Boolean(item.bloco2.assunto && (
-      p.conclusoes[`${chaveConclusao(semana, item.indiceDia, item.bloco2.assunto)}-b2`]
-    ));
-    const diaConcluido = b1Concluido && (item.bloco2.assunto ? b2Concluido : true);
+  box.innerHTML = cronograma.map(item => {
+    const b1Ok = Boolean(item.bloco1.assunto && (p.conclusoes[`${chaveConclusao(semana, item.indiceDia, item.bloco1.assunto)}-b1`] || p.conclusoes[chaveConclusao(semana, item.indiceDia, item.bloco1.assunto)]));
+    const b2Ok = Boolean(item.bloco2.assunto && p.conclusoes[`${chaveConclusao(semana, item.indiceDia, item.bloco2.assunto)}-b2`]);
+    const diaOk = b1Ok && (item.bloco2.assunto ? b2Ok : true);
 
     return `
       <div class="day-heading">
         <div class="day-title">${escapar(item.dia)}</div>
-        <span class="status ${diaConcluido ? "done" : ""}">
-          ${diaConcluido ? "Dia concluído" : "Em andamento"}
-        </span>
+        <span class="status ${diaOk ? "done" : ""}">${diaOk ? "Dia concluído" : "Em andamento"}</span>
       </div>
       <div class="routine-grid">
         <div class="routine-block">
           <span class="routine-block-time">Bloco 1 • ${item.bloco1.horario}</span>
           <strong>${escapar(item.bloco1.materia)}</strong>
           <p>${escapar(item.bloco1.foco)}</p>
-          ${renderCardAssunto(item, 1, item.bloco1)}
+          ${renderCard(item, 1, item.bloco1)}
         </div>
         <div class="routine-block">
           <span class="routine-block-time">Bloco 2 • ${item.bloco2.horario}</span>
           <strong>${escapar(item.bloco2.materia)}</strong>
           <p>${escapar(item.bloco2.foco)}</p>
-          ${renderCardAssunto(item, 2, item.bloco2)}
+          ${renderCard(item, 2, item.bloco2)}
         </div>
       </div>
     `;
@@ -694,22 +859,16 @@ function renderizarCronograma() {
 
 $("weeklySchedule")?.addEventListener("click", e => {
   const btnSave = e.target.closest('[data-action="save-task"]');
-  if (btnSave) {
-    salvarConclusao(btnSave.dataset.chave, Number(btnSave.dataset.assuntoId));
-    return;
-  }
+  if (btnSave) return salvarConclusao(btnSave.dataset.chave, Number(btnSave.dataset.assuntoId));
 
   const btnRemove = e.target.closest('[data-action="remove-task"]');
   if (btnRemove) {
-    const chave = btnRemove.dataset.chave;
-    const chaveBase = btnRemove.dataset.chaveBase || chave;
-    if (!confirm("Remover a conclusão desta atividade e o lançamento vinculado em Questões?")) return;
-
+    if (!confirm("Remover a conclusão e o lançamento vinculado?")) return;
     const p = perfil();
+    const { chave, chaveBase } = btnRemove.dataset;
     delete p.conclusoes[chave];
-    delete p.conclusoes[chaveBase];
+    delete p.conclusoes[chaveBase || chave];
     p.questoes = p.questoes.filter(q => q.origemChave !== chave && q.origemChave !== chaveBase);
-
     salvar();
     renderizarTudo();
     notificar("Conclusão removida.");
@@ -717,211 +876,342 @@ $("weeklySchedule")?.addEventListener("click", e => {
 });
 
 // ============================================
-// DASHBOARD + GRÁFICO SVG + COMPARATIVO
+// REVISÕES
 // ============================================
 
-const TOTAL_BLOCOS_PLANO = 12 * 5 * 2;
+function renderizarRevisoes() {
+  const p = perfil();
+  const topicos = obterStatsTopicos(p);
+  const dueAll = topicos.filter(t => t.pendenteRevisao);
+  const learningAll = topicos.filter(t => !t.pendenteRevisao && t.total > 0 && t.taxa < 85);
+  const okAll = topicos.filter(t => !t.pendenteRevisao && t.total > 0 && t.taxa >= 85);
 
-function resumirPerfil(idx) {
-  const p = perfil(idx);
-  const totalConcluido = Object.keys(p.conclusoes).length;
-  const totalQuestoes = p.questoes.reduce((s, q) => s + q.total, 0);
-  const totalAcertos = p.questoes.reduce((s, q) => s + q.acertos, 0);
-  const totalErros = Math.max(0, totalQuestoes - totalAcertos);
-  const taxa = calcTaxa(totalAcertos, totalQuestoes);
-  const progresso = Math.min(100, Math.round((totalConcluido / TOTAL_BLOCOS_PLANO) * 100));
-  return { totalConcluido, totalQuestoes, totalErros, taxa, progresso };
-}
+  if ($("revDueCount")) $("revDueCount").textContent = String(dueAll.length);
+  if ($("revLearningCount")) $("revLearningCount").textContent = String(learningAll.length);
+  if ($("revOkCount")) $("revOkCount").textContent = String(okAll.length);
 
-function renderizarGraficoEvolucao(p) {
-  const box = $("evolutionChart");
+  if ($("navReviewBadge")) {
+    $("navReviewBadge").hidden = dueAll.length === 0;
+    $("navReviewBadge").textContent = String(dueAll.length);
+  }
+
+  const box = $("reviewList");
   if (!box) return;
 
-  const pontos = [
-    ...p.questoes.map((q, i) => ({
-      label: `Q${i + 1}`,
-      taxa: calcTaxa(q.acertos, q.total)
-    })),
-    ...p.simulados.map(s => ({
-      label: s.nome.slice(0, 8),
-      taxa: calcTaxa(s.acertos, s.total)
-    }))
-  ].slice(-8);
+  const discFiltro = $("revFilterSubject")?.value || "";
+  const statusFiltro = $("revFilterStatus")?.value || "due";
 
-  if (pontos.length < 2) {
-    box.innerHTML = '<div class="empty">Registre ao menos 2 sessões de questões para ver a curva de evolução.</div>';
+  let lista = statusFiltro === "due" ? dueAll : topicos.filter(t => t.total > 0);
+  if (discFiltro) lista = lista.filter(t => t.disciplina === discFiltro);
+
+  if (!lista.length) {
+    box.innerHTML = '<div class="empty">Nenhuma revisão encontrada para o filtro atual.</div>';
     return;
   }
 
-  const w = 520;
-  const h = 190;
-  const padL = 36;
-  const padR = 16;
-  const padT = 16;
-  const padB = 30;
-  const innerW = w - padL - padR;
-  const innerH = h - padT - padB;
-
-  const coords = pontos.map((pt, i) => {
-    const x = padL + (i / (pontos.length - 1)) * innerW;
-    const y = padT + innerH - (pt.taxa / 100) * innerH;
-    return { x, y, ...pt };
-  });
-
-  const polyline = coords.map(c => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
-  const circles = coords
-    .map(c => `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4" fill="var(--accent)" />`)
-    .join("");
-  const labels = coords
-    .map(c => `<text x="${c.x.toFixed(1)}" y="${h - 8}" fill="#9aa8c2" font-size="10" text-anchor="middle">${escapar(c.label)}</text>`)
-    .join("");
-
-  box.innerHTML = `
-    <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Gráfico de evolução de aproveitamento">
-      <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#293852" />
-      <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#293852" />
-      <text x="6" y="${padT + 6}" fill="#9aa8c2" font-size="10">100%</text>
-      <text x="10" y="${padT + innerH / 2 + 4}" fill="#9aa8c2" font-size="10">50%</text>
-      <text x="14" y="${h - padB}" fill="#9aa8c2" font-size="10">0%</text>
-      <polyline fill="none" stroke="var(--accent)" stroke-width="2.5" points="${polyline}" />
-      ${circles}
-      ${labels}
-    </svg>
-  `;
-}
-
-function renderizarComparativoPerfis() {
-  const box = $("profilesComparison");
-  if (!box) return;
-
-  const cores = ["#a78bfa", "#5eead4"];
-  box.innerHTML = [0, 1].map(idx => {
-    const r = resumirPerfil(idx);
-    const ativo = dados.perfilAtivo === idx;
+  box.innerHTML = lista.map(t => {
+    const cls = t.atrasada ? "late" : (t.pendenteRevisao ? "" : "done");
+    const label = t.atrasada ? `Atrasada (${formatarRelativo(t.ultimaData)})` : (t.pendenteRevisao ? "Revisar hoje" : "Em dia");
     return `
-      <div class="profile-compare-card">
-        <div class="profile-compare-header">
-          <strong><span class="dot" style="background:${cores[idx]}"></span>${escapar(dados.nomes[idx])}</strong>
-          <span class="tag">${ativo ? "Ativo" : "Isolado"}</span>
+      <div class="task">
+        <div class="panel-heading">
+          <strong>${escapar(t.nome)}</strong>
+          <span class="status ${cls}">${label}</span>
         </div>
-        <p>${r.totalQuestoes} questões • ${r.taxa}% acertos • ${r.progresso}% do plano</p>
-        <div class="performance-bar"><div style="width:${r.progresso}%;background:${cores[idx]}"></div></div>
+        <p>${escapar(t.disciplina)} • ${t.acertos}/${t.total} (${t.taxa}%) • Tempo: ${formatarMinutos(t.minutos)} • Intervalo: ${t.intervaloDias}d</p>
+        <div class="task-actions">
+          <button class="btn-primary btn-sm" type="button" data-rev-id="${t.id}">Marcar revisão feita</button>
+        </div>
       </div>
     `;
   }).join("");
 }
 
+$("reviewList")?.addEventListener("click", e => {
+  const btn = e.target.closest("button[data-rev-id]");
+  if (!btn) return;
+  const id = Number(btn.dataset.revId);
+  const p = perfil();
+  p.revisoesFeitas[id] = hojeISO();
+  salvar();
+  renderizarRevisoes();
+  notificar("Revisão marcada como feita!");
+});
+
+// ============================================
+// EDITAL
+// ============================================
+
+function renderizarEdital() {
+  const p = perfil();
+  const topicos = obterStatsTopicos(p);
+  const concluidos = topicos.filter(t => t.concluido).length;
+  const pct = topicos.length ? Math.round((concluidos / topicos.length) * 100) : 0;
+
+  if ($("editalSummary")) $("editalSummary").textContent = `${concluidos} de ${topicos.length} tópicos concluídos`;
+  if ($("editalBadge")) $("editalBadge").textContent = `${pct}%`;
+  if ($("editalBar")) $("editalBar").style.width = `${pct}%`;
+
+  const box = $("editalContainer");
+  if (!box) return;
+
+  const disciplinas = [...new Set(topicos.map(t => t.disciplina))];
+  box.innerHTML = disciplinas.map(disc => {
+    const itens = topicos.filter(t => t.disciplina === disc);
+    const certas = itens.reduce((s, x) => s + x.acertos, 0);
+    const total = itens.reduce((s, x) => s + x.total, 0);
+    const mins = itens.reduce((s, x) => s + x.minutos, 0);
+    const taxa = calcTaxa(certas, total);
+
+    return `
+      <div class="panel">
+        <div class="panel-heading">
+          <h2>${escapar(disc)}</h2>
+          <div class="filter-row">
+            <span class="tag">${certas}/${total} (${taxa}%)</span>
+            <span class="tag">${formatarMinutos(mins)}</span>
+          </div>
+        </div>
+        ${itens.map(t => `
+          <div class="topic-row">
+            <label style="margin:0;display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" data-topic-id="${t.id}" ${t.concluido ? "checked" : ""} style="width:auto;">
+              <span style="color:var(--text);font-weight:600;">${escapar(t.nome)}</span>
+            </label>
+            <div class="topic-meta">
+              <span>${t.acertos}/${t.total} (${t.taxa}%)</span>
+              <span>${formatarMinutos(t.minutos)}</span>
+              <span>Último: ${formatarRelativo(t.ultimaData)}</span>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }).join("");
+}
+
+$("editalContainer")?.addEventListener("change", e => {
+  const cb = e.target.closest("input[type='checkbox'][data-topic-id]");
+  if (!cb) return;
+  const id = Number(cb.dataset.topicId);
+  perfil().topicosConcluidos[id] = cb.checked;
+  salvar();
+  renderizarDashboard();
+  renderizarEdital();
+});
+
+// ============================================
+// DASHBOARD + STREAK + GRÁFICO
+// ============================================
+
+function resumirPerfil(idx) {
+  const p = perfil(idx);
+  const topicos = obterStatsTopicos(p);
+  const concluidos = topicos.filter(t => t.concluido).length;
+  const totalQuestoes = p.questoes.reduce((s, q) => s + (Number(q.total) || 0), 0);
+  const totalAcertos = p.questoes.reduce((s, q) => s + (Number(q.acertos) || 0), 0);
+  const totalErros = Math.max(0, totalQuestoes - totalAcertos);
+  const totalMinutos = p.questoes.reduce((s, q) => s + (Number(q.minutos) || 0), 0);
+  const taxa = calcTaxa(totalAcertos, totalQuestoes);
+  const progressoEdital = topicos.length ? Math.round((concluidos / topicos.length) * 100) : 0;
+  return { concluidos, totalTopicos: topicos.length, totalQuestoes, totalAcertos, totalErros, totalMinutos, taxa, progressoEdital };
+}
+
+function calcularStreak(p) {
+  const diasComEstudo = new Set(p.questoes.map(q => q.dataISO).filter(Boolean));
+  let streak = 0;
+  for (let i = 0; i < 365; i++) {
+    const iso = shiftISO(-i);
+    if (diasComEstudo.has(iso)) streak++;
+    else if (i === 0) continue;
+    else break;
+  }
+  const dots = [];
+  for (let i = 13; i >= 0; i--) {
+    dots.push(diasComEstudo.has(shiftISO(-i)));
+  }
+  return { streak, dots };
+}
+
+function renderizarGraficoSemanal(p) {
+  const box = $("evolutionChart");
+  if (!box) return;
+
+  const dias7 = Array.from({ length: 7 }, (_, i) => {
+    const iso = shiftISO(-(6 - i));
+    const regs = p.questoes.filter(q => q.dataISO === iso);
+    const minutos = regs.reduce((s, q) => s + (Number(q.minutos) || 0), 0);
+    const questoes = regs.reduce((s, q) => s + (Number(q.total) || 0), 0);
+    return { label: iso.slice(5), minutos, questoes };
+  });
+
+  const maxMin = Math.max(60, ...dias7.map(d => d.minutos));
+  const maxQ = Math.max(15, ...dias7.map(d => d.questoes));
+
+  const w = 680;
+  const h = 210;
+  const padL = 36;
+  const padB = 28;
+  const innerH = h - padL - padB;
+  const slotW = (w - padL - 12) / dias7.length;
+
+  const bars = dias7.map((d, i) => {
+    const x = padL + i * slotW + 8;
+    const bw = Math.max(10, (slotW - 22) / 2);
+    const hMin = (d.minutos / maxMin) * innerH;
+    const hQ = (d.questoes / maxQ) * innerH;
+
+    return `
+      <rect x="${x.toFixed(1)}" y="${(padL + innerH - hMin).toFixed(1)}" width="${bw}" height="${hMin.toFixed(1)}" rx="3" fill="var(--accent)" />
+      <rect x="${(x + bw + 3).toFixed(1)}" y="${(padL + innerH - hQ).toFixed(1)}" width="${bw}" height="${hQ.toFixed(1)}" rx="3" fill="#64748b" />
+      <text x="${(x + bw).toFixed(1)}" y="${h - 8}" fill="#8b95a7" font-size="10" text-anchor="middle">${d.label}</text>
+    `;
+  }).join("");
+
+  box.innerHTML = `
+    <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Tempo e questões nos últimos 7 dias">
+      <line x1="${padL}" y1="${padL + innerH}" x2="${w - 10}" y2="${padL + innerH}" stroke="#202736" />
+      <text x="4" y="${padL + 8}" fill="#8b95a7" font-size="10">Min/Q</text>
+      ${bars}
+    </svg>
+  `;
+}
+
 function renderizarDashboard() {
   const p = perfil();
-  const resumo = resumirPerfil(dados.perfilAtivo);
-  const { totalConcluido, totalQuestoes, totalErros, percentual = resumo.taxa, progresso } = {
-    ...resumo,
-    percentual: resumo.taxa
-  };
+  const r = resumirPerfil(dados.perfilAtivo);
 
-  const agora = new Date();
-  const seteDiasAtras = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() - 7);
-  const limiteSemanaISO = `${seteDiasAtras.getFullYear()}-${String(seteDiasAtras.getMonth() + 1).padStart(2, "0")}-${String(seteDiasAtras.getDate()).padStart(2, "0")}`;
-  const mesAtual = hojeISO().slice(0, 7);
+  const minutosHoje = p.questoes.filter(q => q.dataISO === hojeISO()).reduce((s, q) => s + (Number(q.minutos) || 0), 0);
+  const minutosSemana = p.questoes.filter(q => (q.dataISO || "") >= shiftISO(-7)).reduce((s, q) => s + (Number(q.minutos) || 0), 0);
+  const questoesSemana = p.questoes.filter(q => (q.dataISO || "") >= shiftISO(-7)).reduce((s, q) => s + (Number(q.total) || 0), 0);
+  const questoesMes = p.questoes.filter(q => (q.dataISO || "").startsWith(hojeISO().slice(0, 7))).reduce((s, q) => s + (Number(q.total) || 0), 0);
 
-  const questoesSemana = p.questoes
-    .filter(q => (q.dataISO || hojeISO()) >= limiteSemanaISO)
-    .reduce((s, q) => s + q.total, 0);
+  if ($("totalTime")) $("totalTime").textContent = formatarMinutos(r.totalMinutos);
+  if ($("timeWeek")) $("timeWeek").textContent = `Semana: ${formatarMinutos(minutosSemana)}`;
+  if ($("accuracy")) $("accuracy").textContent = `${r.taxa}%`;
+  if ($("accuracyDetail")) $("accuracyDetail").textContent = `${r.totalAcertos} acertos • ${r.totalErros} erros`;
+  if ($("editalPercent")) $("editalPercent").textContent = `${r.progressoEdital}%`;
+  if ($("completedBar")) $("completedBar").style.width = `${r.progressoEdital}%`;
+  if ($("completedPercent")) $("completedPercent").textContent = `${r.concluidos} de ${r.totalTopicos} tópicos`;
+  if ($("questionsCount")) $("questionsCount").textContent = String(r.totalQuestoes);
+  if ($("questionsPeriod")) $("questionsPeriod").textContent = `Semana: ${questoesSemana} • Mês: ${questoesMes}`;
 
-  const questoesMes = p.questoes
-    .filter(q => (q.dataISO || hojeISO()).startsWith(mesAtual))
-    .reduce((s, q) => s + q.total, 0);
+  const pctHoje = Math.min(100, Math.round((minutosHoje / META_MINUTOS_DIA) * 100));
+  if ($("todayGoalPercent")) $("todayGoalPercent").textContent = `${pctHoje}%`;
+  if ($("todayTimeText")) $("todayTimeText").innerHTML = `${formatarMinutos(minutosHoje)} <small>de ${formatarMinutos(META_MINUTOS_DIA)}</small>`;
 
-  if ($("completedCount")) $("completedCount").textContent = String(totalConcluido);
-  if ($("questionsCount")) $("questionsCount").textContent = String(totalQuestoes);
-  if ($("questionsPeriod")) {
-    $("questionsPeriod").textContent = `Semana: ${questoesSemana} • Mês: ${questoesMes} • Erros: ${totalErros}`;
+  const st = calcularStreak(p);
+  if ($("streakText")) {
+    $("streakText").textContent = st.streak > 0
+      ? `Sequência ativa: ${st.streak} dia(s) estudando.`
+      : "Comece hoje para iniciar sua sequência de estudos.";
   }
-  if ($("accuracy")) $("accuracy").textContent = `${percentual}%`;
-  if ($("topicsCount")) $("topicsCount").textContent = String(dados.assuntos.length);
-
-  if ($("completedBar")) $("completedBar").style.width = `${progresso}%`;
-  if ($("completedPercent")) {
-    $("completedPercent").textContent = `${progresso}% do plano (${totalConcluido}/${TOTAL_BLOCOS_PLANO} blocos)`;
+  if ($("streakDots")) {
+    $("streakDots").innerHTML = st.dots.map(on => `<span class="streak-dot ${on ? "active" : ""}"></span>`).join("");
   }
 
-  const semanaAtual = Number($("weekSelect")?.value) || 1;
-  if ($("currentWeekTag")) $("currentWeekTag").textContent = `Semana ${semanaAtual}`;
-  const cronograma = obterCronograma(semanaAtual);
-  const diaAtual = cronograma[0];
-  const assuntoHoje = diaAtual?.assunto;
+  const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))].map(d => {
+    const regs = p.questoes.filter(q => q.disciplina === d);
+    const total = regs.reduce((s, q) => s + (Number(q.total) || 0), 0);
+    const acertos = regs.reduce((s, q) => s + (Number(q.acertos) || 0), 0);
+    const erros = Math.max(0, total - acertos);
+    const minutos = regs.reduce((s, q) => s + (Number(q.minutos) || 0), 0);
+    return { d, total, acertos, erros, minutos, taxa: calcTaxa(acertos, total) };
+  });
 
-  if ($("dashboardTasks")) {
-    if (assuntoHoje) {
-      const chaveBase = chaveConclusao(semanaAtual, 0, assuntoHoje);
-      const concluido = Boolean(p.conclusoes[`${chaveBase}-b1`] || p.conclusoes[chaveBase]);
-      $("dashboardTasks").innerHTML = `
-        <div class="task">
-          <strong>${escapar(assuntoHoje.nome)}</strong>
-          <p>${escapar(assuntoHoje.disciplina)}</p>
-          <span class="status ${concluido ? "done" : ""}">${concluido ? "Concluído" : "Pendente"}</span>
-        </div>
-      `;
+  const comDados = disciplinas.filter(x => x.total >= 5).sort((a, b) => b.taxa - a.taxa);
+  const melhor = comDados[0];
+  const pior = comDados[comDados.length - 1];
+
+  if ($("bestWorstBox")) {
+    $("bestWorstBox").innerHTML = comDados.length ? `
+      <div class="highlight-card">
+        <small>MELHOR APROVEITAMENTO</small>
+        <strong>${escapar(melhor.d)} • ${melhor.taxa}%</strong>
+        <p>${melhor.acertos} certas • ${melhor.erros} erradas</p>
+      </div>
+      <div class="highlight-card">
+        <small>A MELHORAR</small>
+        <strong>${escapar(pior.d)} • ${pior.taxa}%</strong>
+        <p>${pior.acertos} certas • ${pior.erros} erradas</p>
+      </div>
+    ` : '<div class="empty">Resolva ao menos 5 questões para comparar.</div>';
+  }
+
+  const alertBox = $("criticalAlert");
+  if (alertBox) {
+    const criticas = disciplinas.filter(x => x.total >= 10 && x.taxa < 70).sort((a, b) => a.taxa - b.taxa);
+    if (criticas.length) {
+      alertBox.hidden = false;
+      alertBox.innerHTML = `<strong>Atenção:</strong> ${escapar(criticas[0].d)} está com ${criticas[0].taxa}% de acertos (${criticas[0].acertos}/${criticas[0].total}).`;
     } else {
-      $("dashboardTasks").innerHTML = `
-        <div class="task">
-          <strong>${escapar(diaAtual?.dia || "Hoje")}</strong>
-          <p>${diaAtual?.bloco1?.materia || "Revisão"} • ${diaAtual?.bloco2?.materia || "Planejamento"}</p>
-        </div>
-      `;
+      alertBox.hidden = true;
+      alertBox.innerHTML = "";
     }
   }
 
   if ($("disciplinePerformance")) {
-    const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))];
-    $("disciplinePerformance").innerHTML = disciplinas.map(d => {
-      const regs = p.questoes.filter(q => q.disciplina === d);
-      const total = regs.reduce((s, q) => s + q.total, 0);
-      const acertos = regs.reduce((s, q) => s + q.acertos, 0);
-      const erros = Math.max(0, total - acertos);
-      const taxa = calcTaxa(acertos, total);
+    $("disciplinePerformance").innerHTML = disciplinas.map(x => `
+      <div class="discipline-row">
+        <strong>${escapar(x.d)}</strong>
+        <span>${formatarMinutos(x.minutos)}</span>
+        <span style="color:var(--success);">✓ ${x.acertos}</span>
+        <span style="color:var(--danger);">✕ ${x.erros}</span>
+        <strong>${x.total ? `${x.taxa}%` : "—"}</strong>
+        <div class="progress" style="margin:0;"><div style="width:${x.taxa}%;"></div></div>
+      </div>
+    `).join("");
+  }
+
+  if ($("profilesComparison")) {
+    const cores = ["#3b82f6", "#22c55e"];
+    $("profilesComparison").innerHTML = [0, 1].map(idx => {
+      const pr = resumirPerfil(idx);
       return `
-        <div class="performance">
-          <strong>${escapar(d)}</strong>
-          <span>${total ? `${taxa}% (${acertos} acertos • ${erros} erros)` : "Sem registros"}</span>
-          <div class="performance-bar"><div style="width:${taxa}%"></div></div>
+        <div class="profile-compare-card">
+          <div class="profile-compare-header">
+            <strong><span class="dot" style="background:${cores[idx]}"></span>${escapar(dados.nomes[idx])}</strong>
+            <span class="tag">${dados.perfilAtivo === idx ? "Ativo" : "Isolado"}</span>
+          </div>
+          <p>${formatarMinutos(pr.totalMinutos)} • ${pr.totalQuestoes} Qs • ${pr.taxa}%</p>
         </div>
       `;
     }).join("");
   }
 
-  renderizarGraficoEvolucao(p);
-  renderizarComparativoPerfis();
+  renderizarGraficoSemanal(p);
+  renderizarRevisoes();
 }
 
 // ============================================
-// QUESTÕES
+// HISTÓRICO & QUESTÕES
 // ============================================
 
 $("saveQuestions")?.addEventListener("click", () => {
   const disciplina = $("questionSubject")?.value || "Conhecimentos Bancários";
-  const total = Number($("questionTotal")?.value);
-  const acertos = Number($("questionCorrect")?.value);
+  const assunto = $("questionTopic")?.value || "Registro geral";
+  const minutos = Math.max(0, Number($("questionMinutes")?.value) || 0);
+  const total = Math.max(0, Number($("questionTotal")?.value) || 0);
+  const acertos = Math.max(0, Number($("questionCorrect")?.value) || 0);
   const tag = $("questionTag")?.value === "revisar" ? "revisar" : "ok";
 
-  if (!Number.isFinite(total) || total < 1 || !Number.isFinite(acertos) || acertos < 0 || acertos > total) {
-    alert("Confira os valores informados.");
+  if (acertos > total || (minutos === 0 && total === 0)) {
+    alert("Informe ao menos minutos ou questões, e confira se acertos ≤ total.");
     return;
   }
 
   const dataISO = hojeISO();
   const p = perfil();
-
-  const jaTemHoje = p.questoes.some(q => q.dataISO === dataISO && q.disciplina === disciplina);
-  if (jaTemHoje && !confirm(`Já existe um registro de "${disciplina}" hoje. Deseja adicionar outro mesmo assim?`)) {
-    return;
+  if (p.questoes.some(q => q.dataISO === dataISO && q.disciplina === disciplina && q.total > 0 && total > 0)) {
+    if (!confirm(`Já há registro de questões de "${disciplina}" hoje. Adicionar mesmo assim?`)) return;
   }
 
   p.questoes.push({
     id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     origemChave: "",
     disciplina,
-    assunto: "Registro geral",
+    assunto,
+    minutos,
     total,
     acertos,
     tag,
@@ -931,244 +1221,164 @@ $("saveQuestions")?.addEventListener("click", () => {
 
   salvar();
   renderizarTudo();
-  notificar("Registro de questões salvo!");
+  notificar("Registro salvo!");
 });
 
 function renderizarQuestoes() {
   const box = $("questionHistory");
   if (!box) return;
 
-  const registros = perfil().questoes;
-  if (!registros.length) {
-    box.innerHTML = '<div class="empty">Nenhuma questão registrada.</div>';
+  const discFiltro = $("histFilterSubject")?.value || "";
+  const tagFiltro = $("histFilterTag")?.value || "all";
+
+  const regs = perfil().questoes.filter(q => {
+    if (discFiltro && q.disciplina !== discFiltro) return false;
+    if (tagFiltro !== "all" && q.tag !== tagFiltro) return false;
+    return true;
+  });
+
+  if (!regs.length) {
+    box.innerHTML = '<div class="empty">Nenhum registro encontrado.</div>';
     return;
   }
 
-  box.innerHTML = `
-    <table>
-      <thead>
-        <tr>
-          <th>Data</th>
-          <th>Disciplina</th>
-          <th>Total</th>
-          <th>Acertos</th>
-          <th>Erros</th>
-          <th>%</th>
-          <th>Caderno</th>
-          <th>Ação</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${registros.slice().reverse().map((q, revIdx) => {
-          const id = q.id || `legacy-${registros.length - 1 - revIdx}`;
-          const erros = Math.max(0, q.total - q.acertos);
-          const tag = q.tag === "revisar" ? "Revisar" : "OK";
-          return `
+  const grupos = new Map();
+  regs.slice().reverse().forEach(q => {
+    const key = q.dataISO || hojeISO();
+    if (!grupos.has(key)) grupos.set(key, []);
+    grupos.get(key).push(q);
+  });
+
+  box.innerHTML = [...grupos.entries()].map(([iso, itens]) => {
+    const mins = itens.reduce((s, x) => s + (Number(x.minutos) || 0), 0);
+    const total = itens.reduce((s, x) => s + (Number(x.total) || 0), 0);
+    const acertos = itens.reduce((s, x) => s + (Number(x.acertos) || 0), 0);
+
+    return `
+      <div class="history-day-group">
+        <div class="history-day-header">
+          <strong>${formatarDataBR(iso)} (${formatarRelativo(iso)})</strong>
+          <span>${formatarMinutos(mins)} • ${acertos}/${total} (${calcTaxa(acertos, total)}%)</span>
+        </div>
+        <table>
+          <thead>
             <tr>
-              <td>${escapar(q.data)}</td>
-              <td>${escapar(q.disciplina)}</td>
-              <td>${q.total}</td>
-              <td>${q.acertos}</td>
-              <td>${erros}</td>
-              <td>${calcTaxa(q.acertos, q.total)}%</td>
-              <td><span class="status ${q.tag === "revisar" ? "" : "done"}">${tag}</span></td>
-              <td>
-                <button class="btn-danger btn-sm" type="button" data-q-id="${escapar(id)}">
-                  Excluir
-                </button>
-              </td>
+              <th>Disciplina / Tópico</th>
+              <th>Tempo</th>
+              <th>Certas / Erros</th>
+              <th>%</th>
+              <th>Caderno</th>
+              <th>Ação</th>
             </tr>
-          `;
-        }).join("")}
-      </tbody>
-    </table>
-  `;
+          </thead>
+          <tbody>
+            ${itens.map(q => {
+              const erros = Math.max(0, (q.total || 0) - (q.acertos || 0));
+              return `
+                <tr>
+                  <td><strong>${escapar(q.disciplina)}</strong><br><small>${escapar(q.assunto)}</small></td>
+                  <td>${formatarMinutos(q.minutos)}</td>
+                  <td>${q.acertos} / ${erros}</td>
+                  <td>${q.total ? `${calcTaxa(q.acertos, q.total)}%` : "—"}</td>
+                  <td><span class="status ${q.tag === "revisar" ? "" : "done"}">${q.tag === "revisar" ? "Revisar" : "OK"}</span></td>
+                  <td><button class="btn-danger btn-sm" type="button" data-q-id="${escapar(q.id)}">Excluir</button></td>
+                </tr>
+              `;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }).join("");
 }
 
 $("questionHistory")?.addEventListener("click", e => {
   const btn = e.target.closest("button[data-q-id]");
-  if (!btn) return;
-  if (!confirm("Remover este registro de questões?")) return;
-
+  if (!btn || !confirm("Remover este registro?")) return;
   const p = perfil();
-  const alvo = btn.dataset.qId;
-  const antes = p.questoes.length;
-
-  p.questoes = p.questoes.filter((q, idx) => {
-    const idAtual = q.id || `legacy-${idx}`;
-    return idAtual !== alvo;
-  });
-
-  if (p.questoes.length === antes) return;
+  p.questoes = p.questoes.filter(q => q.id !== btn.dataset.qId);
   salvar();
   renderizarTudo();
-  notificar("Registro de questões removido.");
+  notificar("Registro removido.");
 });
 
 // ============================================
-// BACKUP JSON / CSV
+// BACKUP & RESUMO
 // ============================================
+
+$("copySummaryBtn")?.addEventListener("click", async () => {
+  const p = perfil();
+  const r = resumirPerfil(dados.perfilAtivo);
+  const texto = [
+    `Study Bank BNB — ${dados.nomes[dados.perfilAtivo]}`,
+    `Tempo: ${formatarMinutos(r.totalMinutos)} | Edital: ${r.progressoEdital}%`,
+    `Questões: ${r.totalAcertos}/${r.totalQuestoes} (${r.taxa}%) • Erros: ${r.totalErros}`
+  ].join("\n");
+
+  try {
+    await navigator.clipboard.writeText(texto);
+    notificar("Resumo copiado!");
+  } catch {
+    notificar("Não foi possível copiar.");
+  }
+});
 
 $("exportBtn")?.addEventListener("click", () => {
-  const arquivo = new Blob(
-    [JSON.stringify(dados, null, 2)],
-    { type: "application/json" }
-  );
-  baixarArquivo(arquivo, `backup-study-bank-bnb-${hojeISO()}.json`);
-  notificar("Backup JSON exportado.");
+  const blob = new Blob([JSON.stringify(dados, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement("a"), { href: url, download: `backup-study-bank-bnb-${hojeISO()}.json` });
+  a.click();
+  URL.revokeObjectURL(url);
+  notificar("Backup exportado.");
 });
 
-function baixarArquivo(arquivo, nome) {
-  const url = URL.createObjectURL(arquivo);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = nome;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
 $("importBtn")?.addEventListener("click", () => $("fileInput")?.click());
-
-function lerCSV(texto) {
-  const linhas = texto.replace(/^\uFEFF/, "").split(/\r?\n/);
-  const resultado = [];
-
-  for (const linha of linhas) {
-    if (!linha.trim()) continue;
-    const colunas = [];
-    let valor = "";
-    let aspas = false;
-
-    for (let i = 0; i < linha.length; i++) {
-      const c = linha[i];
-      if (c === '"' && linha[i + 1] === '"' && aspas) {
-        valor += '"';
-        i++;
-      } else if (c === '"') {
-        aspas = !aspas;
-      } else if (c === "," && !aspas) {
-        colunas.push(valor.trim());
-        valor = "";
-      } else {
-        valor += c;
-      }
-    }
-    colunas.push(valor.trim());
-    resultado.push(colunas);
-  }
-  return resultado;
-}
 
 $("fileInput")?.addEventListener("change", async e => {
   const arquivo = e.target.files[0];
   if (!arquivo) return;
-
   try {
     const texto = await arquivo.text();
+    const backup = JSON.parse(texto);
+    if (!Array.isArray(backup?.perfis) || backup.perfis.length !== 2) throw new Error("JSON inválido.");
 
-    if (arquivo.name.toLowerCase().endsWith(".json")) {
-      const backup = JSON.parse(texto);
-      if (!Array.isArray(backup?.perfis) || backup.perfis.length !== 2 || !Array.isArray(backup?.nomes) || backup.nomes.length !== 2) {
-        throw new Error("Arquivo de backup inválido.");
-      }
-
-      const temDadosAtuais = dados.perfis.some(
-        p => Object.keys(p.conclusoes).length > 0 || p.questoes.length > 0
-      );
-      const dataAtual = Date.parse(dados.atualizadoEm || "") || 0;
-      const dataBackup = Date.parse(backup.atualizadoEm || "") || 0;
-
-      if (temDadosAtuais && dataAtual > 0 && dataBackup > 0 && dataBackup < dataAtual) {
-        const ok = confirm(
-          "Este arquivo de backup é mais antigo que os dados atuais deste navegador. Deseja importar mesmo assim?"
-        );
-        if (!ok) {
-          e.target.value = "";
-          return;
-        }
-      }
-
-      dados = {
-        nomes: [String(backup.nomes[0] || "Perfil 1"), String(backup.nomes[1] || "Perfil 2")],
-        perfilAtivo: backup.perfilAtivo === 1 ? 1 : 0,
-        metaPadrao: Math.max(1, Math.round(Number(backup.metaPadrao) || 15)),
-        perfis: [sanitizarPerfil(backup.perfis[0]), sanitizarPerfil(backup.perfis[1])],
-        assuntos: sanitizarAssuntos(backup.assuntos),
-        atualizadoEm: typeof backup.atualizadoEm === "string" ? backup.atualizadoEm : new Date().toISOString()
-      };
-
-      salvar();
-      inicializar();
-      notificar("Backup importado com sucesso!");
-    } else if (arquivo.name.toLowerCase().endsWith(".csv")) {
-      const linhas = lerCSV(texto);
-      if (linhas.length < 2) throw new Error("CSV sem dados.");
-
-      const cabecalho = linhas.shift().map(x => x.toLowerCase().trim());
-      const pos = nome => cabecalho.indexOf(nome);
-      if (pos("disciplina") === -1 || pos("assunto") === -1) {
-        throw new Error("Cabeçalho deve conter 'disciplina' e 'assunto'.");
-      }
-
-      let processados = 0;
-      linhas.forEach(colunas => {
-        const disciplina = colunas[pos("disciplina")]?.trim();
-        const nome = colunas[pos("assunto")]?.trim();
-        if (!disciplina || !nome) return;
-
-        const descricao = pos("o_que_estudar") >= 0 && colunas[pos("o_que_estudar")]
-          ? colunas[pos("o_que_estudar")].trim()
-          : "Estudar a teoria e resolver questões.";
-
-        const metaRaw = pos("meta_questoes") >= 0 ? Number(colunas[pos("meta_questoes")]) : dados.metaPadrao;
-        const meta = Number.isFinite(metaRaw) && metaRaw >= 1 ? Math.round(metaRaw) : dados.metaPadrao;
-
-        const existente = dados.assuntos.find(a => a.nome.toLowerCase() === nome.toLowerCase());
-        if (existente) {
-          existente.disciplina = disciplina;
-          existente.descricao = descricao;
-          existente.meta = meta;
-        } else {
-          dados.assuntos.push({
-            id: Math.max(0, ...dados.assuntos.map(a => a.id)) + 1,
-            disciplina,
-            nome,
-            descricao,
-            meta
-          });
-        }
-        processados++;
-      });
-
-      salvar();
-      preencherDisciplinas();
-      renderizarTudo();
-      notificar(`${processados} assuntos processados.`);
-    } else {
-      throw new Error("Formato não suportado. Use .json ou .csv.");
+    const dataAtual = Date.parse(dados.atualizadoEm || "") || 0;
+    const dataBackup = Date.parse(backup.atualizadoEm || "") || 0;
+    if (dataAtual > 0 && dataBackup > 0 && dataBackup < dataAtual) {
+      if (!confirm("Este backup é mais antigo que os dados atuais. Importar mesmo assim?")) return;
     }
-  } catch (erro) {
-    alert("Não foi possível importar: " + erro.message);
-  }
 
+    dados = {
+      nomes: Array.isArray(backup.nomes) && backup.nomes.length === 2 ? backup.nomes : dados.nomes,
+      perfilAtivo: backup.perfilAtivo === 1 ? 1 : 0,
+      metaPadrao: Number(backup.metaPadrao) || 15,
+      perfis: [sanitizarPerfil(backup.perfis[0]), sanitizarPerfil(backup.perfis[1])],
+      assuntos: sanitizarAssuntos(backup.assuntos),
+      atualizadoEm: typeof backup.atualizadoEm === "string" ? backup.atualizadoEm : new Date().toISOString()
+    };
+    salvar();
+    renderizarTudo();
+    notificar("Backup importado!");
+  } catch (err) {
+    alert("Erro ao importar: " + err.message);
+  }
   e.target.value = "";
 });
 
 // ============================================
-// ATUALIZAÇÃO GERAL
+// INIT
 // ============================================
 
 function renderizarTudo() {
   atualizarPerfis();
-  preencherDisciplinas();
+  preencherSelects();
   renderizarDashboard();
   renderizarCronograma();
+  renderizarRevisoes();
+  renderizarEdital();
   renderizarQuestoes();
+  renderizarPomodoro();
 }
 
-function inicializar() {
-  renderizarTudo();
-  salvar();
-}
-
-inicializar();
+renderizarTudo();
+salvar();
