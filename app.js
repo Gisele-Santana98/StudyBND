@@ -168,15 +168,18 @@ function criarPerfil() {
   return {
     conclusoes: {},
     questoes: [],
-    simulados: [],
-    erros: [],
-    revisoes: []
+    simulados: []
   };
 }
 
 function hojeISO() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  const ano = d.getFullYear();
+  const mes = String(d.getMonth() + 1).padStart(2, "0");
+  const dia = String(d.getDate()).padStart(2, "0");
+  return `${ano}-${mes}-${dia}`;
 }
+
 
 function formatarDataBR(iso) {
   if (!iso) return new Date().toLocaleDateString("pt-BR");
@@ -249,14 +252,17 @@ function sanitizarPerfil(raw) {
   }
 
   const questoes = Array.isArray(raw.questoes)
-    ? raw.questoes.map(q => {
+    ? raw.questoes.map((q, i) => {
         const total = Math.max(1, Math.round(Number(q?.total) || 0));
         const acertos = Math.max(0, Math.min(total, Math.round(Number(q?.acertos) || 0)));
         return {
+          id: q?.id ? String(q.id) : `q-${Date.now()}-${i}`,
+          origemChave: q?.origemChave ? String(q.origemChave) : "",
           disciplina: String(q?.disciplina || "Conhecimentos Bancários"),
           assunto: String(q?.assunto || "Registro geral"),
           total,
           acertos,
+          tag: q?.tag === "revisar" ? "revisar" : "ok",
           dataISO: /^\d{4}-\d{2}-\d{2}$/.test(String(q?.dataISO || "")) ? q.dataISO : hojeISO(),
           data: String(q?.data || formatarDataBR(hojeISO()))
         };
@@ -277,67 +283,37 @@ function sanitizarPerfil(raw) {
       })
     : [];
 
-  const erros = Array.isArray(raw.erros)
-    ? raw.erros.map((e, i) => ({
-        id: e?.id || `err-${Date.now()}-${i}`,
-        disciplina: String(e?.disciplina || "Conhecimentos Bancários"),
-        assunto: String(e?.assunto || "").trim(),
-        motivo: String(e?.motivo || "Não sabia o conteúdo"),
-        anotacao: String(e?.anotacao || ""),
-        data: String(e?.data || formatarDataBR(hojeISO())),
-        revisado: Boolean(e?.revisado)
-      })).filter(e => e.assunto)
-    : [];
-
-  const revisoes = Array.isArray(raw.revisoes)
-    ? raw.revisoes.filter(r => r && r.assunto && r.data).map((r, i) => ({
-        id: r.id || `rev-${Date.now()}-${i}`,
-        assuntoId: Number(r.assuntoId) || 0,
-        assunto: String(r.assunto),
-        disciplina: String(r.disciplina || ""),
-        descricao: String(r.descricao || ""),
-        tipo: String(r.tipo || "24 horas"),
-        questoes: Math.max(1, Math.round(Number(r.questoes) || 5)),
-        data: String(r.data).slice(0, 10),
-        concluida: Boolean(r.concluida),
-        dataConclusao: r.dataConclusao ? String(r.dataConclusao).slice(0, 10) : undefined
-      }))
-    : [];
-
-  return { conclusoes, questoes, simulados, erros, revisoes };
+  return { conclusoes, questoes, simulados };
 }
 
 function carregarEstadoInicial() {
+  const padrao = {
+    nomes: ["Meu perfil", "Segundo perfil"],
+    perfilAtivo: 0,
+    metaPadrao: 15,
+    perfis: [criarPerfil(), criarPerfil()],
+    assuntos: criarAssuntosPadrao(),
+    atualizadoEm: ""
+  };
+
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
-    if (!raw || typeof raw !== "object") {
-      return {
-        nomes: ["Meu perfil", "Segundo perfil"],
-        perfilAtivo: 0,
-        metaPadrao: 15,
-        perfis: [criarPerfil(), criarPerfil()],
-        assuntos: criarAssuntosPadrao()
-      };
-    }
+    if (!raw || typeof raw !== "object") return padrao;
+
     const nomes = Array.isArray(raw.nomes) && raw.nomes.length === 2
       ? [String(raw.nomes[0] || "Perfil 1").trim() || "Perfil 1", String(raw.nomes[1] || "Perfil 2").trim() || "Perfil 2"]
-      : ["Meu perfil", "Segundo perfil"];
+      : padrao.nomes;
     const perfilAtivo = raw.perfilAtivo === 1 ? 1 : 0;
     const metaPadrao = Math.max(1, Math.round(Number(raw.metaPadrao) || 15));
     const perfis = Array.isArray(raw.perfis) && raw.perfis.length === 2
       ? [sanitizarPerfil(raw.perfis[0]), sanitizarPerfil(raw.perfis[1])]
-      : [criarPerfil(), criarPerfil()];
+      : padrao.perfis;
     const assuntos = sanitizarAssuntos(raw.assuntos);
+    const atualizadoEm = typeof raw.atualizadoEm === "string" ? raw.atualizadoEm : "";
 
-    return { nomes, perfilAtivo, metaPadrao, perfis, assuntos };
+    return { nomes, perfilAtivo, metaPadrao, perfis, assuntos, atualizadoEm };
   } catch {
-    return {
-      nomes: ["Meu perfil", "Segundo perfil"],
-      perfilAtivo: 0,
-      metaPadrao: 15,
-      perfis: [criarPerfil(), criarPerfil()],
-      assuntos: criarAssuntosPadrao()
-    };
+    return padrao;
   }
 }
 
@@ -347,45 +323,20 @@ function perfil(idx = dados.perfilAtivo) {
   return dados.perfis[idx];
 }
 
+const BACKUP_PREV_KEY = "studyBankBNB_prev";
+
 function salvar() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(dados));
-}
-
-// ============================================
-// REVISÕES ESPAÇADAS (SEM DUPLICAR PENDENTES)
-// ============================================
-
-function adicionarRevisoes(assunto) {
-  const p = perfil();
-  const hoje = new Date();
-  const intervalos = [
-    { dias: 1, tipo: "24 horas", questoes: 5 },
-    { dias: 7, tipo: "7 dias", questoes: 10 },
-    { dias: 30, tipo: "30 dias", questoes: 15 }
-  ];
-
-  intervalos.forEach(intervalo => {
-    const data = new Date(hoje);
-    data.setDate(data.getDate() + intervalo.dias);
-    const dataISO = data.toISOString().slice(0, 10);
-
-    const jaExiste = p.revisoes.some(
-      r => !r.concluida && r.assuntoId === assunto.id && r.tipo === intervalo.tipo
-    );
-    if (jaExiste) return;
-
-    p.revisoes.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      assuntoId: assunto.id,
-      assunto: assunto.nome,
-      disciplina: assunto.disciplina,
-      descricao: assunto.descricao,
-      tipo: intervalo.tipo,
-      questoes: intervalo.questoes,
-      data: dataISO,
-      concluida: false
-    });
-  });
+  dados.atualizadoEm = new Date().toISOString();
+  const payload = JSON.stringify(dados);
+  try {
+    const atual = localStorage.getItem(STORAGE_KEY);
+    if (atual && atual !== payload) {
+      localStorage.setItem(BACKUP_PREV_KEY, atual);
+    }
+    localStorage.setItem(STORAGE_KEY, payload);
+  } catch {
+    notificar("Aviso: não foi possível gravar no armazenamento local.");
+  }
 }
 
 // ============================================
@@ -394,21 +345,20 @@ function adicionarRevisoes(assunto) {
 
 const paginas = {
   dashboard: ["Visão geral", "Acompanhe sua preparação para Analista Bancário 1."],
-  plano: ["Plano de estudos", "Conteúdo programático e metas mínimas."],
-  cronograma: ["Cronograma", "Organização semanal de segunda-feira a sábado."],
-  questoes: ["Questões", "Acompanhe seus exercícios por disciplina."],
-  simulados: ["Simulados", "Avalie seu desempenho em provas completas."],
-  erros: ["Caderno de erros", "Revise os pontos em que teve dificuldade."],
-  config: ["Configurações", "Gerencie seus perfis, metas e backups."]
+  cronograma: ["Cronograma", "Organização semanal de segunda-feira a domingo."],
+  questoes: ["Questões", "Acompanhe seus exercícios por disciplina."]
 };
 
 document.querySelectorAll(".nav").forEach(botao => {
   botao.addEventListener("click", () => {
     const pagina = botao.dataset.page;
+    const secao = $(pagina);
+    if (!secao || !paginas[pagina]) return;
+
     document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
     document.querySelectorAll(".nav").forEach(b => b.classList.remove("active"));
 
-    $(pagina).classList.add("active");
+    secao.classList.add("active");
     botao.classList.add("active");
 
     $("pageTitle").textContent = paginas[pagina][0];
@@ -456,26 +406,29 @@ window.addEventListener("resize", () => {
 // ============================================
 
 function atualizarPerfis() {
-  $("profileSelect").innerHTML = dados.nomes
-    .map((nome, i) => `<option value="${i}">${escapar(nome)}</option>`)
-    .join("");
-  $("profileSelect").value = String(dados.perfilAtivo);
-
-  $("profileName1").value = dados.nomes[0];
-  $("profileName2").value = dados.nomes[1];
-  $("defaultGoal").value = dados.metaPadrao;
+  const select = $("profileSelect");
+  if (select) {
+    select.innerHTML = dados.nomes
+      .map((nome, i) => `<option value="${i}">${escapar(nome)}</option>`)
+      .join("");
+    select.value = String(dados.perfilAtivo);
+  }
 
   const isPerfil2 = dados.perfilAtivo === 1;
   const cor = isPerfil2 ? ["#5eead4", "#0d9488"] : ["#a78bfa", "#8b5cf6"];
 
   document.documentElement.style.setProperty("--accent", cor[0]);
   document.documentElement.style.setProperty("--accent-dark", cor[1]);
-  $("profileBadge").textContent = isPerfil2
-    ? "Tema verde-água ativo • Dados isolados"
-    : "Tema roxo ativo • Dados isolados";
+
+  const badge = $("profileBadge");
+  if (badge) {
+    badge.textContent = isPerfil2
+      ? "Tema verde-água ativo • Dados isolados"
+      : "Tema roxo ativo • Dados isolados";
+  }
 }
 
-$("profileSelect").addEventListener("change", e => {
+$("profileSelect")?.addEventListener("change", e => {
   dados.perfilAtivo = Number(e.target.value) === 1 ? 1 : 0;
   salvar();
   atualizarPerfis();
@@ -491,54 +444,21 @@ function preencherDisciplinas() {
   const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))];
   const opts = disciplinas.map(d => `<option value="${escapar(d)}">${escapar(d)}</option>`).join("");
 
-  const filtroAtual = $("subjectFilter").value;
-  $("subjectFilter").innerHTML = `<option value="">Todas as disciplinas</option>` + opts;
-  if (disciplinas.includes(filtroAtual)) $("subjectFilter").value = filtroAtual;
-
-  const errFiltroAtual = $("errorFilterSubject").value;
-  $("errorFilterSubject").innerHTML = `<option value="">Todas as disciplinas</option>` + opts;
-  if (disciplinas.includes(errFiltroAtual)) $("errorFilterSubject").value = errFiltroAtual;
-
-  ["questionSubject", "errorSubject"].forEach(id => {
-    const atual = $(id).value;
-    $(id).innerHTML = opts;
-    if (disciplinas.includes(atual)) $(id).value = atual;
-  });
+  const select = $("questionSubject");
+  if (select) {
+    const atual = select.value;
+    select.innerHTML = opts;
+    if (disciplinas.includes(atual)) select.value = atual;
+  }
 }
 
-$("subjectFilter").addEventListener("change", renderizarPlano);
-$("weekSelect").addEventListener("change", () => {
+$("weekSelect")?.addEventListener("change", () => {
   renderizarCronograma();
   renderizarDashboard();
 });
-$("errorFilterSubject").addEventListener("change", renderizarErros);
-$("errorFilterStatus").addEventListener("change", renderizarErros);
 
 // ============================================
-// PLANO DE ESTUDOS
-// ============================================
-
-function renderizarPlano() {
-  const filtro = $("subjectFilter").value;
-  const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))]
-    .filter(d => !filtro || filtro === d);
-
-  $("planContent").innerHTML = disciplinas.map(d => `
-    <div class="subject-group">
-      <h3>${escapar(d)}</h3>
-      ${dados.assuntos.filter(a => a.disciplina === d).map(a => `
-        <div class="task">
-          <strong>${escapar(a.nome)}</strong>
-          <p>${escapar(a.descricao)}</p>
-          <div class="task-meta">Meta mínima diária: ${a.meta} questões</div>
-        </div>
-      `).join("")}
-    </div>
-  `).join("");
-}
-
-// ============================================
-// CRONOGRAMA BALANCEADO (SEG A SÁB)
+// CRONOGRAMA BALANCEADO (SEG A DOM)
 // ============================================
 
 const ROTINA_BNB_FASES = {
@@ -550,8 +470,8 @@ const ROTINA_BNB_FASES = {
       { b1: ["Raciocínio Lógico", "Estruturas e lógica"], b2: ["Língua Portuguesa", "Texto e reescrita"] },
       { b1: ["Matemática", "Revisão e questões"], b2: ["Conhecimentos Bancários", "Introdução ao SFN e BNB"] },
       { b1: ["Língua Portuguesa", "Questões cronometradas"], b2: ["Conhecimentos Bancários", "Ética e segurança"] },
-      { b1: ["Simulado BNB", "Prova anterior / simulado (3h)"], b2: ["Correção", "Caderno de erros"] },
-      { b1: ["Revisão", "Caderno de erros"], b2: ["Planejamento", "Atualidades do setor e meta da semana"] }
+      { b1: ["Simulado BNB", "Prova anterior / simulado (3h)"], b2: ["Correção", "Revisão dos erros"] },
+      { b1: ["Revisão", "Pontos fracos da semana"], b2: ["Planejamento", "Atualidades e meta"] }
     ]
   },
   2: {
@@ -562,8 +482,8 @@ const ROTINA_BNB_FASES = {
       { b1: ["Conhecimentos Bancários", "FNE, PRONAF e crédito rural"], b2: ["Raciocínio Lógico", "Questões"] },
       { b1: ["Conhecimentos Bancários", "Teoria (PIX, LGPD, governança)"], b2: ["Atualidades", "Mercado financeiro e Nordeste"] },
       { b1: ["Língua Portuguesa", "Questões cronometradas"], b2: ["Matemática", "Questões"] },
-      { b1: ["Simulado BNB", "Simulado focado no edital (3h)"], b2: ["Correção", "Caderno de erros"] },
-      { b1: ["Revisão", "Caderno de erros"], b2: ["Planejamento", "Atualidades e ajustes"] }
+      { b1: ["Simulado BNB", "Simulado focado no edital (3h)"], b2: ["Correção", "Revisão dos erros"] },
+      { b1: ["Revisão", "Pontos fracos da semana"], b2: ["Planejamento", "Atualidades e ajustes"] }
     ]
   },
   3: {
@@ -574,8 +494,8 @@ const ROTINA_BNB_FASES = {
       { b1: ["Conhecimentos Bancários", "Código de Conduta e PRSAC"], b2: ["Conhecimentos Bancários", "Questões"] },
       { b1: ["Conhecimentos Bancários", "Segurança cibernética e PLD"], b2: ["Atualidades", "Economia regional"] },
       { b1: ["Revisão", "Ponto mais fraco do painel"], b2: ["Questões", "Disciplina com menor %"] },
-      { b1: ["Simulado BNB", "Simulado completo (3h)"], b2: ["Correção", "Caderno de erros detalhado"] },
-      { b1: ["Revisão", "Caderno de erros"], b2: ["Planejamento", "Reta final e descanso"] }
+      { b1: ["Simulado BNB", "Simulado completo (3h)"], b2: ["Correção", "Revisão detalhada"] },
+      { b1: ["Revisão", "Pontos fracos"], b2: ["Planejamento", "Reta final e descanso"] }
     ]
   }
 };
@@ -663,10 +583,11 @@ function salvarConclusao(chave, assuntoId) {
   const jaConcluido = Boolean(p.conclusoes[chave]);
 
   p.conclusoes[chave] = { total, acertos, data: dataISO };
-  adicionarRevisoes(assunto);
 
   if (!jaConcluido) {
     p.questoes.push({
+      id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      origemChave: chave,
       disciplina: assunto.disciplina,
       assunto: assunto.nome,
       total,
@@ -678,31 +599,35 @@ function salvarConclusao(chave, assuntoId) {
 
   salvar();
   renderizarTudo();
-  notificar(jaConcluido ? "Registro atualizado!" : "Atividade concluída e revisões agendadas!");
+  notificar(jaConcluido ? "Registro atualizado!" : "Atividade concluída!");
 }
 
 function renderizarCronograma() {
-  const semana = Number($("weekSelect").value) || 1;
+  const container = $("weeklySchedule");
+  if (!container) return;
+
+  const semana = Number($("weekSelect")?.value) || 1;
   const faseNum = obterFaseSemana(semana);
   const cronograma = obterCronograma(semana);
   const p = perfil();
 
-  $("phaseBadge").textContent = `Fase ${faseNum} • Semana ${semana}`;
-  $("phaseSubtitle").textContent = cronograma[0].faseTitulo;
+  if ($("phaseBadge")) $("phaseBadge").textContent = `Fase ${faseNum} • Semana ${semana}`;
+  if ($("phaseSubtitle")) $("phaseSubtitle").textContent = cronograma[0].faseTitulo;
 
   const renderCardAssunto = (item, slot, blocoObj) => {
-    const a = blocoObj.assunto;
+  const a = blocoObj.assunto;
     if (!a) {
       return `
         <div class="task">
-          <strong>${item.indiceDia === 5 ? "Simulado & Correção" : "Revisão & Caderno de Erros"}</strong>
-          <p>${item.indiceDia === 5 ? "Registre o resultado na aba Simulados." : "Revise as pendências na Central de revisões e no Caderno de erros."}</p>
+          <strong>${item.indiceDia === 5 ? "Simulado & Correção" : "Revisão & Planejamento"}</strong>
+          <p>${item.indiceDia === 5 ? "Faça o simulado e lance os acertos na aba Questões." : "Revise os pontos fracos da semana."}</p>
         </div>
       `;
     }
 
-    const chave = `${chaveConclusao(semana, item.indiceDia, a)}-b${slot}`;
-    const registro = p.conclusoes[chave] || (slot === 1 ? p.conclusoes[chaveConclusao(semana, item.indiceDia, a)] : null);
+  const chaveBase = chaveConclusao(semana, item.indiceDia, a);
+  const chave = `${chaveBase}-b${slot}`;
+  const registro = p.conclusoes[chave] || (slot === 1 ? p.conclusoes[chaveBase] : null);
 
     return `
       <div class="task">
@@ -710,10 +635,10 @@ function renderizarCronograma() {
         <p>${escapar(a.disciplina)} • Meta mínima: ${a.meta} questões</p>
         <div class="form-grid">
           <label>Questões realizadas
-            <input type="number" min="0" id="total-${chave}" value="${registro ? registro.total : 0}">
+            <input type="number" inputmode="numeric" min="0" id="total-${chave}" value="${registro ? registro.total : 0}">
           </label>
           <label>Acertos
-            <input type="number" min="0" id="acertos-${chave}" value="${registro ? registro.acertos : 0}">
+            <input type="number" inputmode="numeric" min="0" id="acertos-${chave}" value="${registro ? registro.acertos : 0}">
           </label>
         </div>
         <span class="status ${registro ? "done" : ""}">${registro ? "Concluído" : "Pendente"}</span>
@@ -721,52 +646,97 @@ function renderizarCronograma() {
           <button class="btn-primary" type="button" data-action="save-task" data-chave="${chave}" data-assunto-id="${a.id}">
             ${registro ? "Atualizar registro" : "Concluir atividade"}
           </button>
+          ${registro ? `
+            <button class="btn-outline btn-sm" type="button" data-action="remove-task" data-chave="${chave}" data-chave-base="${chaveBase}">
+              Remover conclusão
+            </button>
+          ` : ""}
         </div>
       </div>
     `;
   };
 
-  $("weeklySchedule").innerHTML = cronograma.map(item => `
-    <div class="day-title">${escapar(item.dia)}</div>
-    <div class="routine-grid">
-      <div class="routine-block">
-        <span class="routine-block-time">Bloco 1 • ${item.bloco1.horario}</span>
-        <strong>${escapar(item.bloco1.materia)}</strong>
-        <p>${escapar(item.bloco1.foco)}</p>
-        ${renderCardAssunto(item, 1, item.bloco1)}
+
+  container.innerHTML = cronograma.map(item => {
+    const b1Concluido = Boolean(item.bloco1.assunto && (
+      p.conclusoes[`${chaveConclusao(semana, item.indiceDia, item.bloco1.assunto)}-b1`] ||
+      p.conclusoes[chaveConclusao(semana, item.indiceDia, item.bloco1.assunto)]
+    ));
+    const b2Concluido = Boolean(item.bloco2.assunto && (
+      p.conclusoes[`${chaveConclusao(semana, item.indiceDia, item.bloco2.assunto)}-b2`]
+    ));
+    const diaConcluido = b1Concluido && (item.bloco2.assunto ? b2Concluido : true);
+
+    return `
+      <div class="day-heading">
+        <div class="day-title">${escapar(item.dia)}</div>
+        <span class="status ${diaConcluido ? "done" : ""}">
+          ${diaConcluido ? "Dia concluído" : "Em andamento"}
+        </span>
       </div>
-      <div class="routine-block">
-        <span class="routine-block-time">Bloco 2 • ${item.bloco2.horario}</span>
-        <strong>${escapar(item.bloco2.materia)}</strong>
-        <p>${escapar(item.bloco2.foco)}</p>
-        ${renderCardAssunto(item, 2, item.bloco2)}
+      <div class="routine-grid">
+        <div class="routine-block">
+          <span class="routine-block-time">Bloco 1 • ${item.bloco1.horario}</span>
+          <strong>${escapar(item.bloco1.materia)}</strong>
+          <p>${escapar(item.bloco1.foco)}</p>
+          ${renderCardAssunto(item, 1, item.bloco1)}
+        </div>
+        <div class="routine-block">
+          <span class="routine-block-time">Bloco 2 • ${item.bloco2.horario}</span>
+          <strong>${escapar(item.bloco2.materia)}</strong>
+          <p>${escapar(item.bloco2.foco)}</p>
+          ${renderCardAssunto(item, 2, item.bloco2)}
+        </div>
       </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
 }
 
+$("weeklySchedule")?.addEventListener("click", e => {
+  const btnSave = e.target.closest('[data-action="save-task"]');
+  if (btnSave) {
+    salvarConclusao(btnSave.dataset.chave, Number(btnSave.dataset.assuntoId));
+    return;
+  }
 
-$("weeklySchedule").addEventListener("click", e => {
-  const btn = e.target.closest('[data-action="save-task"]');
-  if (!btn) return;
-  salvarConclusao(btn.dataset.chave, Number(btn.dataset.assuntoId));
+  const btnRemove = e.target.closest('[data-action="remove-task"]');
+  if (btnRemove) {
+    const chave = btnRemove.dataset.chave;
+    const chaveBase = btnRemove.dataset.chaveBase || chave;
+    if (!confirm("Remover a conclusão desta atividade e o lançamento vinculado em Questões?")) return;
+
+    const p = perfil();
+    delete p.conclusoes[chave];
+    delete p.conclusoes[chaveBase];
+    p.questoes = p.questoes.filter(q => q.origemChave !== chave && q.origemChave !== chaveBase);
+
+    salvar();
+    renderizarTudo();
+    notificar("Conclusão removida.");
+  }
 });
 
 // ============================================
 // DASHBOARD + GRÁFICO SVG + COMPARATIVO
 // ============================================
 
+const TOTAL_BLOCOS_PLANO = 12 * 5 * 2;
+
 function resumirPerfil(idx) {
   const p = perfil(idx);
   const totalConcluido = Object.keys(p.conclusoes).length;
   const totalQuestoes = p.questoes.reduce((s, q) => s + q.total, 0);
   const totalAcertos = p.questoes.reduce((s, q) => s + q.acertos, 0);
+  const totalErros = Math.max(0, totalQuestoes - totalAcertos);
   const taxa = calcTaxa(totalAcertos, totalQuestoes);
-  const progresso = dados.assuntos.length ? Math.round((totalConcluido / dados.assuntos.length) * 100) : 0;
-  return { totalConcluido, totalQuestoes, taxa, progresso };
+  const progresso = Math.min(100, Math.round((totalConcluido / TOTAL_BLOCOS_PLANO) * 100));
+  return { totalConcluido, totalQuestoes, totalErros, taxa, progresso };
 }
 
 function renderizarGraficoEvolucao(p) {
+  const box = $("evolutionChart");
+  if (!box) return;
+
   const pontos = [
     ...p.questoes.map((q, i) => ({
       label: `Q${i + 1}`,
@@ -779,8 +749,7 @@ function renderizarGraficoEvolucao(p) {
   ].slice(-8);
 
   if (pontos.length < 2) {
-    $("evolutionChart").innerHTML =
-      '<div class="empty">Registre ao menos 2 sessões de questões ou simulados para ver a curva de evolução.</div>';
+    box.innerHTML = '<div class="empty">Registre ao menos 2 sessões de questões para ver a curva de evolução.</div>';
     return;
   }
 
@@ -807,7 +776,7 @@ function renderizarGraficoEvolucao(p) {
     .map(c => `<text x="${c.x.toFixed(1)}" y="${h - 8}" fill="#9aa8c2" font-size="10" text-anchor="middle">${escapar(c.label)}</text>`)
     .join("");
 
-  $("evolutionChart").innerHTML = `
+  box.innerHTML = `
     <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Gráfico de evolução de aproveitamento">
       <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#293852" />
       <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#293852" />
@@ -822,8 +791,11 @@ function renderizarGraficoEvolucao(p) {
 }
 
 function renderizarComparativoPerfis() {
+  const box = $("profilesComparison");
+  if (!box) return;
+
   const cores = ["#a78bfa", "#5eead4"];
-  $("profilesComparison").innerHTML = [0, 1].map(idx => {
+  box.innerHTML = [0, 1].map(idx => {
     const r = resumirPerfil(idx);
     const ativo = dados.perfilAtivo === idx;
     return `
@@ -841,15 +813,15 @@ function renderizarComparativoPerfis() {
 
 function renderizarDashboard() {
   const p = perfil();
-  const totalConcluido = Object.keys(p.conclusoes).length;
-  const totalQuestoes = p.questoes.reduce((s, q) => s + q.total, 0);
-  const totalAcertos = p.questoes.reduce((s, q) => s + q.acertos, 0);
-  const percentual = calcTaxa(totalAcertos, totalQuestoes);
+  const resumo = resumirPerfil(dados.perfilAtivo);
+  const { totalConcluido, totalQuestoes, totalErros, percentual = resumo.taxa, progresso } = {
+    ...resumo,
+    percentual: resumo.taxa
+  };
 
   const agora = new Date();
-  const seteDiasAtras = new Date(agora);
-  seteDiasAtras.setDate(agora.getDate() - 7);
-  const limiteSemanaISO = seteDiasAtras.toISOString().slice(0, 10);
+  const seteDiasAtras = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate() - 7);
+  const limiteSemanaISO = `${seteDiasAtras.getFullYear()}-${String(seteDiasAtras.getMonth() + 1).padStart(2, "0")}-${String(seteDiasAtras.getDate()).padStart(2, "0")}`;
   const mesAtual = hojeISO().slice(0, 7);
 
   const questoesSemana = p.questoes
@@ -860,58 +832,63 @@ function renderizarDashboard() {
     .filter(q => (q.dataISO || hojeISO()).startsWith(mesAtual))
     .reduce((s, q) => s + q.total, 0);
 
-  $("completedCount").textContent = String(totalConcluido);
-  $("questionsCount").textContent = String(totalQuestoes);
-  $("questionsPeriod").textContent = `Semana: ${questoesSemana} • Mês: ${questoesMes}`;
-  $("accuracy").textContent = `${percentual}%`;
-  $("topicsCount").textContent = String(dados.assuntos.length);
+  if ($("completedCount")) $("completedCount").textContent = String(totalConcluido);
+  if ($("questionsCount")) $("questionsCount").textContent = String(totalQuestoes);
+  if ($("questionsPeriod")) {
+    $("questionsPeriod").textContent = `Semana: ${questoesSemana} • Mês: ${questoesMes} • Erros: ${totalErros}`;
+  }
+  if ($("accuracy")) $("accuracy").textContent = `${percentual}%`;
+  if ($("topicsCount")) $("topicsCount").textContent = String(dados.assuntos.length);
 
-  const progresso = dados.assuntos.length
-    ? Math.round((totalConcluido / dados.assuntos.length) * 100)
-    : 0;
-  $("completedBar").style.width = `${progresso}%`;
-  $("completedPercent").textContent = `${progresso}% do plano`;
+  if ($("completedBar")) $("completedBar").style.width = `${progresso}%`;
+  if ($("completedPercent")) {
+    $("completedPercent").textContent = `${progresso}% do plano (${totalConcluido}/${TOTAL_BLOCOS_PLANO} blocos)`;
+  }
 
-    const semanaAtual = Number($("weekSelect").value) || 1;
-  $("currentWeekTag").textContent = `Semana ${semanaAtual}`;
+  const semanaAtual = Number($("weekSelect")?.value) || 1;
+  if ($("currentWeekTag")) $("currentWeekTag").textContent = `Semana ${semanaAtual}`;
   const cronograma = obterCronograma(semanaAtual);
   const diaAtual = cronograma[0];
   const assuntoHoje = diaAtual?.assunto;
 
-  if (assuntoHoje) {
-    const chave = chaveConclusao(semanaAtual, 0, assuntoHoje);
-    const concluido = Boolean(p.conclusoes[chave]);
-    $("dashboardTasks").innerHTML = `
-      <div class="task">
-        <strong>${escapar(assuntoHoje.nome)}</strong>
-        <p>${escapar(assuntoHoje.disciplina)}</p>
-        <span class="status ${concluido ? "done" : ""}">${concluido ? "Concluído" : "Pendente"}</span>
-      </div>
-    `;
-  } else {
-    $("dashboardTasks").innerHTML = `
-      <div class="task">
-        <strong>${escapar(diaAtual?.dia || "Hoje")}</strong>
-        <p>${diaAtual?.bloco1?.materia || "Revisão"} • ${diaAtual?.bloco2?.materia || "Caderno de erros"}</p>
-      </div>
-    `;
+  if ($("dashboardTasks")) {
+    if (assuntoHoje) {
+      const chaveBase = chaveConclusao(semanaAtual, 0, assuntoHoje);
+      const concluido = Boolean(p.conclusoes[`${chaveBase}-b1`] || p.conclusoes[chaveBase]);
+      $("dashboardTasks").innerHTML = `
+        <div class="task">
+          <strong>${escapar(assuntoHoje.nome)}</strong>
+          <p>${escapar(assuntoHoje.disciplina)}</p>
+          <span class="status ${concluido ? "done" : ""}">${concluido ? "Concluído" : "Pendente"}</span>
+        </div>
+      `;
+    } else {
+      $("dashboardTasks").innerHTML = `
+        <div class="task">
+          <strong>${escapar(diaAtual?.dia || "Hoje")}</strong>
+          <p>${diaAtual?.bloco1?.materia || "Revisão"} • ${diaAtual?.bloco2?.materia || "Planejamento"}</p>
+        </div>
+      `;
+    }
   }
 
-
-  const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))];
-  $("disciplinePerformance").innerHTML = disciplinas.map(d => {
-    const regs = p.questoes.filter(q => q.disciplina === d);
-    const total = regs.reduce((s, q) => s + q.total, 0);
-    const acertos = regs.reduce((s, q) => s + q.acertos, 0);
-    const taxa = calcTaxa(acertos, total);
-    return `
-      <div class="performance">
-        <strong>${escapar(d)}</strong>
-        <span>${total ? `${taxa}% de acertos (${acertos}/${total})` : "Sem registros"}</span>
-        <div class="performance-bar"><div style="width:${taxa}%"></div></div>
-      </div>
-    `;
-  }).join("");
+  if ($("disciplinePerformance")) {
+    const disciplinas = [...new Set(dados.assuntos.map(a => a.disciplina))];
+    $("disciplinePerformance").innerHTML = disciplinas.map(d => {
+      const regs = p.questoes.filter(q => q.disciplina === d);
+      const total = regs.reduce((s, q) => s + q.total, 0);
+      const acertos = regs.reduce((s, q) => s + q.acertos, 0);
+      const erros = Math.max(0, total - acertos);
+      const taxa = calcTaxa(acertos, total);
+      return `
+        <div class="performance">
+          <strong>${escapar(d)}</strong>
+          <span>${total ? `${taxa}% (${acertos} acertos • ${erros} erros)` : "Sem registros"}</span>
+          <div class="performance-bar"><div style="width:${taxa}%"></div></div>
+        </div>
+      `;
+    }).join("");
+  }
 
   renderizarGraficoEvolucao(p);
   renderizarComparativoPerfis();
@@ -921,9 +898,11 @@ function renderizarDashboard() {
 // QUESTÕES
 // ============================================
 
-$("saveQuestions").addEventListener("click", () => {
-  const total = Number($("questionTotal").value);
-  const acertos = Number($("questionCorrect").value);
+$("saveQuestions")?.addEventListener("click", () => {
+  const disciplina = $("questionSubject")?.value || "Conhecimentos Bancários";
+  const total = Number($("questionTotal")?.value);
+  const acertos = Number($("questionCorrect")?.value);
+  const tag = $("questionTag")?.value === "revisar" ? "revisar" : "ok";
 
   if (!Number.isFinite(total) || total < 1 || !Number.isFinite(acertos) || acertos < 0 || acertos > total) {
     alert("Confira os valores informados.");
@@ -931,11 +910,21 @@ $("saveQuestions").addEventListener("click", () => {
   }
 
   const dataISO = hojeISO();
-  perfil().questoes.push({
-    disciplina: $("questionSubject").value,
+  const p = perfil();
+
+  const jaTemHoje = p.questoes.some(q => q.dataISO === dataISO && q.disciplina === disciplina);
+  if (jaTemHoje && !confirm(`Já existe um registro de "${disciplina}" hoje. Deseja adicionar outro mesmo assim?`)) {
+    return;
+  }
+
+  p.questoes.push({
+    id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    origemChave: "",
+    disciplina,
     assunto: "Registro geral",
     total,
     acertos,
+    tag,
     dataISO,
     data: formatarDataBR(dataISO)
   });
@@ -946,184 +935,81 @@ $("saveQuestions").addEventListener("click", () => {
 });
 
 function renderizarQuestoes() {
+  const box = $("questionHistory");
+  if (!box) return;
+
   const registros = perfil().questoes;
   if (!registros.length) {
-    $("questionHistory").innerHTML = '<div class="empty">Nenhuma questão registrada.</div>';
+    box.innerHTML = '<div class="empty">Nenhuma questão registrada.</div>';
     return;
   }
 
-  $("questionHistory").innerHTML = `
+  box.innerHTML = `
     <table>
       <thead>
         <tr>
           <th>Data</th>
           <th>Disciplina</th>
-          <th>Questões</th>
+          <th>Total</th>
           <th>Acertos</th>
-          <th>Aproveitamento</th>
+          <th>Erros</th>
+          <th>%</th>
+          <th>Caderno</th>
+          <th>Ação</th>
         </tr>
       </thead>
       <tbody>
-        ${registros.slice().reverse().map(q => `
-          <tr>
-            <td>${escapar(q.data)}</td>
-            <td>${escapar(q.disciplina)}</td>
-            <td>${q.total}</td>
-            <td>${q.acertos}</td>
-            <td>${calcTaxa(q.acertos, q.total)}%</td>
-          </tr>
-        `).join("")}
+        ${registros.slice().reverse().map((q, revIdx) => {
+          const id = q.id || `legacy-${registros.length - 1 - revIdx}`;
+          const erros = Math.max(0, q.total - q.acertos);
+          const tag = q.tag === "revisar" ? "Revisar" : "OK";
+          return `
+            <tr>
+              <td>${escapar(q.data)}</td>
+              <td>${escapar(q.disciplina)}</td>
+              <td>${q.total}</td>
+              <td>${q.acertos}</td>
+              <td>${erros}</td>
+              <td>${calcTaxa(q.acertos, q.total)}%</td>
+              <td><span class="status ${q.tag === "revisar" ? "" : "done"}">${tag}</span></td>
+              <td>
+                <button class="btn-danger btn-sm" type="button" data-q-id="${escapar(id)}">
+                  Excluir
+                </button>
+              </td>
+            </tr>
+          `;
+        }).join("")}
       </tbody>
     </table>
   `;
 }
 
-// ============================================
-// SIMULADOS
-// ============================================
-
-$("saveSimulation").addEventListener("click", () => {
-  const total = Number($("simTotal").value);
-  const acertos = Number($("simCorrect").value);
-
-  if (!Number.isFinite(total) || total < 1 || !Number.isFinite(acertos) || acertos < 0 || acertos > total) {
-    alert("Confira os valores.");
-    return;
-  }
-
-  const dataISO = hojeISO();
-  perfil().simulados.push({
-    nome: $("simName").value.trim() || "Simulado",
-    total,
-    acertos,
-    dataISO,
-    data: formatarDataBR(dataISO)
-  });
-
-  $("simName").value = "";
-  salvar();
-  renderizarTudo();
-  notificar("Simulado registrado!");
-});
-
-function renderizarSimulados() {
-  const registros = perfil().simulados;
-  $("simulationHistory").innerHTML = registros.length
-    ? registros.slice().reverse().map(s => `
-      <div class="task">
-        <strong>${escapar(s.nome)}</strong>
-        <p>${escapar(s.data)}</p>
-        <p>${s.acertos} acertos de ${s.total} questões — ${calcTaxa(s.acertos, s.total)}%</p>
-      </div>
-    `).join("")
-    : '<div class="empty">Nenhum simulado registrado.</div>';
-}
-
-// ============================================
-// CADERNO DE ERROS
-// ============================================
-
-$("saveError").addEventListener("click", () => {
-  const assunto = $("errorTopic").value.trim();
-  if (!assunto) {
-    alert("Informe o assunto da questão.");
-    return;
-  }
-
-  perfil().erros.push({
-    id: `err-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    disciplina: $("errorSubject").value,
-    assunto,
-    motivo: $("errorReason").value,
-    anotacao: $("errorNote").value.trim(),
-    data: formatarDataBR(hojeISO()),
-    revisado: false
-  });
-
-  $("errorTopic").value = "";
-  $("errorNote").value = "";
-
-  salvar();
-  renderizarTudo();
-  notificar("Erro adicionado ao caderno!");
-});
-
-$("errorHistory").addEventListener("click", e => {
-  const btn = e.target.closest("button[data-err-action]");
+$("questionHistory")?.addEventListener("click", e => {
+  const btn = e.target.closest("button[data-q-id]");
   if (!btn) return;
-  const id = btn.dataset.errId;
+  if (!confirm("Remover este registro de questões?")) return;
+
   const p = perfil();
+  const alvo = btn.dataset.qId;
+  const antes = p.questoes.length;
 
-  if (btn.dataset.errAction === "toggle") {
-    const item = p.erros.find(x => x.id === id);
-    if (item) item.revisado = !item.revisado;
-    salvar();
-    renderizarErros();
-  } else if (btn.dataset.errAction === "delete") {
-    p.erros = p.erros.filter(x => x.id !== id);
-    salvar();
-    renderizarErros();
-    notificar("Erro removido.");
-  }
-});
-
-function renderizarErros() {
-  const discFiltro = $("errorFilterSubject").value;
-  const statusFiltro = $("errorFilterStatus").value;
-  const registros = perfil().erros.filter(e => {
-    if (discFiltro && e.disciplina !== discFiltro) return false;
-    if (statusFiltro === "pending" && e.revisado) return false;
-    if (statusFiltro === "revised" && !e.revisado) return false;
-    return true;
+  p.questoes = p.questoes.filter((q, idx) => {
+    const idAtual = q.id || `legacy-${idx}`;
+    return idAtual !== alvo;
   });
 
-  $("errorHistory").innerHTML = registros.length
-    ? registros.slice().reverse().map(e => `
-      <div class="task">
-        <strong>${escapar(e.assunto)}</strong>
-        <p>${escapar(e.disciplina)} — ${escapar(e.motivo)}</p>
-        <p>${escapar(e.anotacao)}</p>
-        <small>${escapar(e.data)}</small>
-        <div class="task-actions">
-          <span class="status ${e.revisado ? "done" : ""}">${e.revisado ? "Revisado" : "Pendente"}</span>
-          <button class="btn-outline btn-sm" type="button" data-err-action="toggle" data-err-id="${escapar(e.id)}">
-            ${e.revisado ? "Marcar pendente" : "Marcar revisado"}
-          </button>
-          <button class="btn-danger btn-sm" type="button" data-err-action="delete" data-err-id="${escapar(e.id)}">
-            Excluir
-          </button>
-        </div>
-      </div>
-    `).join("")
-    : '<div class="empty">Nenhum erro encontrado para o filtro selecionado.</div>';
-}
-
-// ============================================
-// CONFIGURAÇÕES & BACKUP
-// ============================================
-
-$("saveSettings").addEventListener("click", () => {
-  dados.nomes = [
-    $("profileName1").value.trim() || "Perfil 1",
-    $("profileName2").value.trim() || "Perfil 2"
-  ];
-  dados.metaPadrao = Math.max(1, Math.round(Number($("defaultGoal").value) || 15));
-
-  salvar();
-  atualizarPerfis();
-  renderizarDashboard();
-  notificar("Configurações salvas!");
-});
-
-$("clearProfile").addEventListener("click", () => {
-  if (!confirm(`Deseja apagar todos os dados de "${dados.nomes[dados.perfilAtivo]}"?`)) return;
-  dados.perfis[dados.perfilAtivo] = criarPerfil();
+  if (p.questoes.length === antes) return;
   salvar();
   renderizarTudo();
-  notificar("Dados do perfil ativo apagados.");
+  notificar("Registro de questões removido.");
 });
 
-$("exportBtn").addEventListener("click", () => {
+// ============================================
+// BACKUP JSON / CSV
+// ============================================
+
+$("exportBtn")?.addEventListener("click", () => {
   const arquivo = new Blob(
     [JSON.stringify(dados, null, 2)],
     { type: "application/json" }
@@ -1141,7 +1027,7 @@ function baixarArquivo(arquivo, nome) {
   URL.revokeObjectURL(url);
 }
 
-$("importBtn").addEventListener("click", () => $("fileInput").click());
+$("importBtn")?.addEventListener("click", () => $("fileInput")?.click());
 
 function lerCSV(texto) {
   const linhas = texto.replace(/^\uFEFF/, "").split(/\r?\n/);
@@ -1173,7 +1059,7 @@ function lerCSV(texto) {
   return resultado;
 }
 
-$("fileInput").addEventListener("change", async e => {
+$("fileInput")?.addEventListener("change", async e => {
   const arquivo = e.target.files[0];
   if (!arquivo) return;
 
@@ -1186,12 +1072,29 @@ $("fileInput").addEventListener("change", async e => {
         throw new Error("Arquivo de backup inválido.");
       }
 
+      const temDadosAtuais = dados.perfis.some(
+        p => Object.keys(p.conclusoes).length > 0 || p.questoes.length > 0
+      );
+      const dataAtual = Date.parse(dados.atualizadoEm || "") || 0;
+      const dataBackup = Date.parse(backup.atualizadoEm || "") || 0;
+
+      if (temDadosAtuais && dataAtual > 0 && dataBackup > 0 && dataBackup < dataAtual) {
+        const ok = confirm(
+          "Este arquivo de backup é mais antigo que os dados atuais deste navegador. Deseja importar mesmo assim?"
+        );
+        if (!ok) {
+          e.target.value = "";
+          return;
+        }
+      }
+
       dados = {
         nomes: [String(backup.nomes[0] || "Perfil 1"), String(backup.nomes[1] || "Perfil 2")],
         perfilAtivo: backup.perfilAtivo === 1 ? 1 : 0,
         metaPadrao: Math.max(1, Math.round(Number(backup.metaPadrao) || 15)),
         perfis: [sanitizarPerfil(backup.perfis[0]), sanitizarPerfil(backup.perfis[1])],
-        assuntos: sanitizarAssuntos(backup.assuntos)
+        assuntos: sanitizarAssuntos(backup.assuntos),
+        atualizadoEm: typeof backup.atualizadoEm === "string" ? backup.atualizadoEm : new Date().toISOString()
       };
 
       salvar();
@@ -1251,62 +1154,6 @@ $("fileInput").addEventListener("change", async e => {
   e.target.value = "";
 });
 
-$("downloadTemplate").addEventListener("click", () => {
-  const conteudo =
-    "disciplina,assunto,o_que_estudar,meta_questoes\n" +
-    'Conhecimentos Bancários,FNE,"Finalidade e funcionamento do FNE",15';
-  const arquivo = new Blob([conteudo], { type: "text/csv;charset=utf-8" });
-  baixarArquivo(arquivo, "modelo-conteudo-bnb.csv");
-});
-
-// ============================================
-// REVISÕES ESPAÇADAS (RENDER)
-// ============================================
-
-function renderizarRevisoes() {
-  const hoje = hojeISO();
-  const revisoes = perfil().revisoes || [];
-  const doDia = revisoes
-    .filter(r => !r.concluida && r.data <= hoje)
-    .sort((a, b) => a.data.localeCompare(b.data));
-
-  $("reviewCount").textContent = `${doDia.length} revisões pendentes`;
-
-  if (!doDia.length) {
-    $("reviewSchedule").innerHTML =
-      '<div class="empty">Nenhuma revisão pendente para hoje. Continue seu cronograma!</div>';
-    return;
-  }
-
-  $("reviewSchedule").innerHTML = doDia.map(r => {
-    const atrasada = r.data < hoje;
-    return `
-      <div class="task">
-        <strong>${escapar(r.assunto)}</strong>
-        <p>${escapar(r.disciplina)}</p>
-        <p>${escapar(r.descricao)}</p>
-        <div class="task-meta">Revisão de ${escapar(r.tipo)} | Meta: ${r.questoes} questões</div>
-        <span class="status ${atrasada ? "" : "done"}">${atrasada ? "Revisão atrasada" : "Revisar hoje"}</span>
-        <div class="task-actions">
-          <button class="btn-primary" type="button" data-rev-id="${escapar(r.id)}">Concluir revisão</button>
-        </div>
-      </div>
-    `;
-  }).join("");
-}
-
-$("reviewSchedule").addEventListener("click", e => {
-  const btn = e.target.closest("button[data-rev-id]");
-  if (!btn) return;
-  const revisao = perfil().revisoes.find(r => String(r.id) === btn.dataset.revId);
-  if (!revisao) return;
-  revisao.concluida = true;
-  revisao.dataConclusao = hojeISO();
-  salvar();
-  renderizarTudo();
-  notificar("Revisão concluída!");
-});
-
 // ============================================
 // ATUALIZAÇÃO GERAL
 // ============================================
@@ -1315,12 +1162,8 @@ function renderizarTudo() {
   atualizarPerfis();
   preencherDisciplinas();
   renderizarDashboard();
-  renderizarPlano();
   renderizarCronograma();
   renderizarQuestoes();
-  renderizarSimulados();
-  renderizarErros();
-  renderizarRevisoes();
 }
 
 function inicializar() {
